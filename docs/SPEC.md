@@ -1,0 +1,155 @@
+# SkillScope 規格 v1
+
+單機桌面程式：集中保管 Skill 與 MCP，再依專案、依工具決定要啟用哪些。
+
+## 1. 已確認的決策
+
+| 項目 | 決定 |
+|---|---|
+| 使用範圍 | 單機個人使用，沒有伺服器與帳號 |
+| 平台 | Windows、macOS |
+| 技術 | Rust + Tauri 2，介面用 HTML / TypeScript |
+| 資料庫 | SQLite |
+| 支援工具 | Claude Code、Codex、Antigravity、Mistral Vibe |
+| MCP 內容 | 設定為主，可選擇附上程式檔 |
+| Skill 部署 | 複製到專案 |
+| 啟用粒度 | 專案 × 工具 矩陣 |
+| 金鑰 | 直接存 SQLite（明文） |
+| 建置 | GitHub Actions 產生 Windows、macOS 執行檔 |
+
+## 2. 各工具的寫入位置
+
+| 工具 | Skill | MCP 設定檔 | MCP 寫法 |
+|---|---|---|---|
+| Claude Code | `.claude/skills/<名稱>/` | `.mcp.json` | `mcpServers.<名稱>`；遠端需寫 `type` |
+| Codex | `.agents/skills/<名稱>/` | `.codex/config.toml` | `[mcp_servers.<名稱>]`；標頭用 `http_headers` |
+| Antigravity | `.agents/skills/<名稱>/` | `.agents/mcp_config.json` | `mcpServers.<名稱>`；遠端用 `serverUrl` |
+| Vibe | `.agents/skills/<名稱>/` | `.vibe/config.toml` | `[[mcp_servers]]` 陣列，含 `name`、`transport` |
+
+由此產生的限制：
+
+- **Skill 只有兩個開關**：「Claude Code」與「Codex + Antigravity + Vibe」。後三者讀同一個資料夾。
+- **MCP 有四個獨立開關**，每個工具一個。
+- **SSE 只有 Claude Code 能用**。Codex、Antigravity、Vibe 不支援，矩陣中會停用該格並說明原因。
+- **專案需先被信任**：Codex 與 Vibe 只讀取受信任專案的設定；Claude Code 首次使用 `.mcp.json` 會要求核准。本程式只提示，不代為修改信任設定。
+- Vibe 的 `command` 若是字串會依空白切開，因此一律寫成陣列，避免路徑含空白時出錯。
+
+## 3. 功能
+
+### 3.1 Skill 庫
+
+- 上傳：資料夾、`.zip`、單一 `SKILL.md`，支援拖放。
+- 檢查：必須有 `SKILL.md`，且 frontmatter 有 `name` 與 `description`（Codex 兩者皆必填）。
+- 可檢視內容、重新上傳覆蓋、刪除。刪除前列出正在使用的專案。
+
+### 3.2 MCP 庫
+
+- 類型：stdio、HTTP、SSE。
+- 新增方式：填表單，或貼上現成的 `mcpServers` JSON 自動解析。
+- 附檔：可上傳檔案、資料夾或 `.zip`。附檔留在程式的儲存庫，不複製到專案；設定中以 `{{MCP_DIR}}` 代表其路徑，套用時換成絕對路徑。
+- 環境變數與標頭可標記為「機密」，畫面上預設遮蔽。
+- 上傳與套用都不會執行 MCP 程式。
+
+### 3.3 專案
+
+- 選擇資料夾加入，並勾選該專案使用的工具。
+- 以矩陣勾選 Skill 與 MCP，按「套用」後才寫入。
+- 套用前顯示預覽：將新增、更新、移除哪些項目。
+- 庫中的項目更新後，相關專案顯示「待同步」。
+
+## 4. 套用規則
+
+核心原則：**只動自己寫入的東西**。
+
+1. 每次寫入都記錄位置與內容雜湊值。
+2. 設定檔只增修自己管理的項目，其他設定、順序與 TOML 註解保持原樣。
+3. 遇到同名但不是本程式寫入的項目，列為衝突，由使用者選擇略過或接管。
+4. 已寫入的內容若被手動改過，先提醒，不直接覆蓋或刪除。
+5. 設定檔無法解析時停止處理該檔，不重寫。
+6. 先寫暫存檔再取代；覆蓋既有設定檔前先備份到程式資料夾。
+7. 取消啟用時，只移除自己寫入的項目。
+
+## 5. 金鑰與 Git
+
+- 金鑰以明文存在 SQLite，套用時也以明文寫入專案設定檔。能讀取你使用者資料夾的程式都讀得到。
+- 套用時預設把寫入的路徑加進 `.git/info/exclude`，不改動 `.gitignore`。每個專案可關閉此選項，以便提交 Skill。
+- 若設定檔已被 Git 追蹤且將寫入機密值，會先警告並要求確認，因為 exclude 對已追蹤的檔案無效。
+- 記錄檔與錯誤訊息不輸出機密值。
+
+## 6. 儲存
+
+資料夾：Windows 為 `%APPDATA%\SkillScope`，macOS 為 `~/Library/Application Support/SkillScope`。
+
+```
+skillscope.db
+library/skills/<id>/<內容雜湊>/
+library/mcp/<id>/<內容雜湊>/
+backups/
+```
+
+檔案本體放在磁碟，SQLite 存中繼資料、MCP 設定與啟用關係。以雜湊分資料夾，可避免 Windows 上正在執行的 MCP 檔案被鎖住而無法更新。
+
+| 資料表 | 內容 |
+|---|---|
+| `skills` | 名稱、描述、內容雜湊、時間 |
+| `mcps` | 名稱、類型、command、args、env、cwd、url、headers、附檔雜湊 |
+| `projects` | 名稱、路徑、是否寫入 Git exclude |
+| `project_tools` | 專案使用的工具 |
+| `project_skills` | 專案 × Skill × 群組（`claude` / `agents`） |
+| `project_mcps` | 專案 × MCP × 工具 |
+| `deployments` | 已寫入的項目、位置、雜湊、時間 |
+
+## 7. 程式架構
+
+```
+crates/core/     純 Rust：資料庫、匯入、各工具轉接、套用邏輯（可獨立測試）
+src-tauri/       Tauri 指令，只負責轉呼叫 core
+ui/              React + TypeScript + Vite
+.github/workflows/
+```
+
+- 每個工具一個轉接模組，新增工具時不影響其他部分。
+- 主要套件：`rusqlite`（內含 SQLite）、`toml_edit`（保留註解）、`serde_json`、`zip`。
+- 解壓縮防護：拒絕跳出目標資料夾的路徑與符號連結，並限制檔案數與總大小。
+
+## 8. GitHub Actions
+
+| 流程 | 觸發 | 內容 |
+|---|---|---|
+| `ci.yml` | push、PR | 格式、lint、測試（Windows + macOS） |
+| `release.yml` | 推送 `v*` 標籤、手動 | 建置並上傳到 Release 草稿 |
+
+產出：
+
+- Windows x64：安裝檔與免安裝 `.exe`（需要 WebView2，Windows 11 已內建）
+- macOS：Universal `.dmg`，同時支援 Apple Silicon 與 Intel
+
+v1 不做程式碼簽章。Windows 會出現 SmartScreen 警告，macOS 首次開啟需在系統設定中手動允許。日後有憑證時，加入 GitHub Secrets 即可啟用。
+
+## 9. v1 不包含
+
+多人共用、雲端同步、自動更新、舊版本還原、執行或測試 MCP、使用者層級（全域）的啟用。
+
+## 10. 查證狀態
+
+以本機安裝的工具實測（Windows，2026-12-24）。測試專案由核心程式庫寫入，MCP 分別以 `node`（附檔）與 `npx` 啟動。
+
+| 工具 | 讀到 Skill | 啟動 MCP |
+|---|---|---|
+| Claude Code 2.1.325 | 通過 | 通過 |
+| Codex 0.169.0 | 通過 | 通過 |
+| Vibe 3.1.5 | 通過 | 通過 |
+| Antigravity CLI 1.5.20 | 通過 | **未驗證**：本機未登入，依官方文件實作 |
+
+- Windows 上啟動 `npx` 不需要 `cmd /c`。
+- 遠端（HTTP、SSE）MCP 只驗證過寫入格式，未實際連線。
+- macOS 版本尚未執行過。
+
+參考：
+[Claude Code Skills](https://code.claude.com/docs/en/skills)、
+[Claude Code MCP](https://code.claude.com/docs/en/mcp)、
+[Codex Skills](https://learn.chatgpt.com/docs/build-skills)、
+[Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)、
+[Antigravity Skills](https://antigravity.google/docs/skills)、
+[Antigravity MCP](https://antigravity.google/docs/mcp/)、
+[Vibe Skill 文件](https://github.com/mistralai/mistral-vibe/blob/main/vibe/plugins/builtins/vibe/skills/vibe/SKILL.md)

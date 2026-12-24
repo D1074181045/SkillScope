@@ -1,0 +1,277 @@
+import { open } from "@tauri-apps/plugin-dialog";
+import { useState } from "react";
+import { api, type KeyValue, type Mcp, type McpInput, type Transport } from "./api";
+import { type Actions, Confirm, Modal, UsedBy } from "./ui";
+
+const EMPTY: McpInput = {
+  name: "",
+  transport: "stdio",
+  command: "",
+  args: [],
+  env: [],
+  cwd: "",
+  url: "",
+  headers: [],
+};
+
+export function Mcps({ mcps, run, busy }: { mcps: Mcp[] } & Actions) {
+  const [selected, setSelected] = useState<number | "new">();
+  const [pasting, setPasting] = useState(false);
+  const [draft, setDraft] = useState<McpInput>(EMPTY);
+  const [draftKey, setDraftKey] = useState(0);
+  const current = selected === "new" ? undefined : (mcps.find((mcp) => mcp.id === selected) ?? mcps[0]);
+  const creating = selected === "new" || mcps.length === 0;
+
+  const create = (input: McpInput) => {
+    setDraft(input);
+    setDraftKey((key) => key + 1);
+    setSelected("new");
+  };
+
+  return (
+    <div className="page">
+      <section className="list">
+        <header>
+          <h2>MCP 庫</h2>
+          <div className="row">
+            <button className="primary" onClick={() => create(EMPTY)}>
+              新增
+            </button>
+            <button onClick={() => setPasting(true)}>貼上 JSON</button>
+          </div>
+        </header>
+        <ul>
+          {mcps.map((mcp) => (
+            <li key={mcp.id}>
+              <button aria-current={(!creating && mcp === current) || undefined} onClick={() => setSelected(mcp.id)}>
+                <strong>{mcp.name}</strong>
+                <small>
+                  {mcp.transport} · {mcp.url || [mcp.command, ...mcp.args].join(" ")}
+                </small>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </section>
+      <section className="detail">
+        {creating ? (
+          <Editor key={`new-${draftKey}`} initial={draft} run={run} busy={busy} onSaved={setSelected} />
+        ) : (
+          current && <Editor key={current.id} initial={current} mcp={current} run={run} busy={busy} onSaved={setSelected} />
+        )}
+      </section>
+      {pasting && (
+        <Paste
+          run={run}
+          busy={busy}
+          onClose={() => setPasting(false)}
+          onSingle={(input) => {
+            setPasting(false);
+            create(input);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function Paste(props: { onClose: () => void; onSingle: (input: McpInput) => void } & Actions) {
+  const [text, setText] = useState("");
+  const submit = () =>
+    props.run(async () => {
+      const list = await api.parseMcp(text);
+      // 單一項目先帶入表單供確認；多個項目直接逐一存入。
+      if (list.length === 1 && list[0]) return props.onSingle(list[0]);
+      const failed: string[] = [];
+      for (const input of list) {
+        await api.saveMcp(null, input).catch((error) => failed.push(`${input.name}：${error}`));
+      }
+      props.onClose();
+      const summary = `新增 ${list.length - failed.length} 個 MCP`;
+      if (failed.length > 0) throw `${summary}，失敗 ${failed.length} 個\n${failed.join("\n")}`;
+      return summary;
+    });
+  return (
+    <Modal
+      title="貼上 MCP 設定"
+      onClose={props.onClose}
+      footer={
+        <>
+          <button onClick={props.onClose}>取消</button>
+          <button className="primary" disabled={props.busy || !text.trim()} onClick={() => void submit()}>
+            解析
+          </button>
+        </>
+      }
+    >
+      <textarea
+        aria-label="MCP JSON"
+        rows={14}
+        spellCheck={false}
+        placeholder={'{\n  "mcpServers": {\n    "名稱": { "command": "npx", "args": ["-y", "套件"] }\n  }\n}'}
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+      />
+    </Modal>
+  );
+}
+
+function Editor(props: { initial: McpInput; mcp?: Mcp; onSaved: (id: number) => void } & Actions) {
+  const { mcp, run, busy } = props;
+  const pickInput = ({ name, transport, command, args, env, cwd, url, headers }: McpInput): McpInput => ({
+    name, transport, command, args, env, cwd, url, headers,
+  });
+  const [input, setInput] = useState(() => pickInput(props.initial));
+  const [args, setArgs] = useState(props.initial.args.join("\n"));
+  const [deleting, setDeleting] = useState(false);
+  const set = (patch: Partial<McpInput>) => setInput((old) => ({ ...old, ...patch }));
+
+  const save = () =>
+    run(async () => {
+      const lines = args.split("\n").map((line) => line.replace(/\r$/, ""));
+      while (lines.at(-1) === "") lines.pop();
+      const id = await api.saveMcp(mcp?.id ?? null, { ...input, args: lines });
+      props.onSaved(id);
+      return "已儲存";
+    });
+
+  const upload = async (directory: boolean) => {
+    const path = await open({ directory, multiple: false });
+    if (path && mcp) await run(() => api.setMcpAsset(mcp.id, path).then(() => "附檔已更新"));
+  };
+
+  const text = (label: string, key: "name" | "command" | "cwd" | "url", placeholder = "") => (
+    <label>
+      {label}
+      <input value={input[key]} placeholder={placeholder} spellCheck={false} onChange={(event) => set({ [key]: event.target.value })} />
+    </label>
+  );
+
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save();
+      }}
+    >
+      <header>
+        <h2>{mcp ? mcp.name : "新增 MCP"}</h2>
+        <div className="row">
+          {mcp && (
+            <button type="button" className="danger" onClick={() => setDeleting(true)}>
+              刪除
+            </button>
+          )}
+          <button className="primary" disabled={busy}>
+            儲存
+          </button>
+        </div>
+      </header>
+      <div className="fields">
+        {text("名稱", "name", "英數字、-、_")}
+        <label>
+          類型
+          <select value={input.transport} onChange={(event) => set({ transport: event.target.value as Transport })}>
+            <option value="stdio">stdio（本機程式）</option>
+            <option value="http">HTTP（遠端）</option>
+            <option value="sse">SSE（遠端，僅 Claude Code 支援）</option>
+          </select>
+        </label>
+        {input.transport === "stdio" ? (
+          <>
+            {text("指令", "command", "npx、uvx、node 或執行檔路徑")}
+            <label>
+              參數（一行一個）
+              <textarea rows={4} value={args} spellCheck={false} onChange={(event) => setArgs(event.target.value)} />
+            </label>
+            {text("工作目錄（選填，Claude Code 不支援）", "cwd")}
+            <Pairs label="環境變數" list={input.env} onChange={(env) => set({ env })} />
+            <fieldset>
+              <legend>附檔</legend>
+              {mcp ? (
+                <>
+                  <p>
+                    {mcp.asset_files.length > 0 ? (
+                      <>
+                        已上傳：{mcp.asset_files.map((file) => file.path).join("、")}。以 <code>{"{{MCP_DIR}}"}</code> 代表附檔資料夾，例如{" "}
+                        <code>{`{{MCP_DIR}}/${mcp.asset_files.find((file) => !file.path.endsWith("/"))?.path ?? "server.js"}`}</code>。
+                      </>
+                    ) : (
+                      "若 MCP 是自己寫的程式，可以上傳到 SkillScope 保管。"
+                    )}
+                  </p>
+                  <div className="row">
+                    <button type="button" disabled={busy} onClick={() => void upload(true)}>
+                      上傳資料夾
+                    </button>
+                    <button type="button" disabled={busy} onClick={() => void upload(false)}>
+                      上傳檔案或 .zip
+                    </button>
+                    {mcp.asset_hash && (
+                      <button type="button" disabled={busy} onClick={() => void run(() => api.clearMcpAsset(mcp.id))}>
+                        移除附檔
+                      </button>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <p>儲存後即可上傳附檔。</p>
+              )}
+            </fieldset>
+          </>
+        ) : (
+          <>
+            {text("URL", "url", "https://")}
+            <Pairs label="標頭" list={input.headers} onChange={(headers) => set({ headers })} />
+          </>
+        )}
+      </div>
+      {deleting && mcp && (
+        <Confirm
+          title={`刪除「${mcp.name}」？`}
+          action="刪除"
+          busy={busy}
+          onClose={() => setDeleting(false)}
+          onConfirm={() => void run(() => api.deleteMcp(mcp.id))}
+        >
+          <UsedBy projects={mcp.used_by} />
+        </Confirm>
+      )}
+    </form>
+  );
+}
+
+function Pairs(props: { label: string; list: KeyValue[]; onChange: (list: KeyValue[]) => void }) {
+  const { label, list, onChange } = props;
+  const update = (index: number, patch: Partial<KeyValue>) =>
+    onChange(list.map((pair, i) => (i === index ? { ...pair, ...patch } : pair)));
+  return (
+    <fieldset>
+      <legend>{label}</legend>
+      {list.map((pair, index) => (
+        <div className="pair" key={index}>
+          <input aria-label={`${label}名稱`} placeholder="名稱" value={pair.key} spellCheck={false} onChange={(event) => update(index, { key: event.target.value })} />
+          <input
+            aria-label={`${label}值`}
+            placeholder="值"
+            type={pair.secret ? "password" : "text"}
+            autoComplete="off"
+            spellCheck={false}
+            value={pair.value}
+            onChange={(event) => update(index, { value: event.target.value })}
+          />
+          <label className="check">
+            <input type="checkbox" checked={pair.secret} onChange={(event) => update(index, { secret: event.target.checked })} />
+            機密
+          </label>
+          <button type="button" aria-label={`移除${label}`} onClick={() => onChange(list.filter((_, i) => i !== index))}>
+            ✕
+          </button>
+        </div>
+      ))}
+      <button type="button" onClick={() => onChange([...list, { key: "", value: "", secret: false }])}>
+        新增{label}
+      </button>
+    </fieldset>
+  );
+}

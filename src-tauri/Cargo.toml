@@ -1,0 +1,13 @@
+[package]
+name = "skillscope"
+description = "集中保管 Skill 與 MCP，並依專案啟用"
+version.workspace = true
+edition.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+skillscope-core = { path = "../crates/core" }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
