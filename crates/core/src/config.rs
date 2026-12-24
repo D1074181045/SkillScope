@@ -1,5 +1,8 @@
 //! 四種工具的 MCP 設定檔：產生項目，以及只動指定項目的讀寫。
 
+use indexmap::IndexMap;
+use serde::Serialize;
+use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table};
 
@@ -8,8 +11,10 @@ use crate::{Result, files, invalid};
 
 const MCP_DIR: &str = "{{MCP_DIR}}";
 
-pub fn config_path(tool: Tool) -> &'static str {
+pub fn config_path(tool: Tool, global: bool) -> &'static str {
     match tool {
+        Tool::Claude if global => ".claude.json",
+        Tool::Antigravity if global => ".gemini/config/mcp_config.json",
         Tool::Claude => ".mcp.json",
         Tool::Codex => ".codex/config.toml",
         Tool::Antigravity => ".agents/mcp_config.json",
@@ -137,9 +142,92 @@ pub fn hash_value(value: &Value) -> String {
     files::hash_bytes(canonical(value).to_string().as_bytes())
 }
 
+/// JSON 設定檔。`mcpServers` 以外的內容保留原文，不重新序列化：
+/// `~/.claude.json` 存有工具自己的狀態，數字精度與跳脫寫法都不應改變。
+pub struct JsonFile {
+    members: IndexMap<String, Box<RawValue>>,
+    servers: Map<String, Value>,
+    indent: String,
+    newline: bool,
+}
+
+impl JsonFile {
+    fn parse(text: &str) -> Result<Self> {
+        if text.trim().is_empty() {
+            return Ok(Self {
+                members: IndexMap::new(),
+                servers: Map::new(),
+                indent: "  ".into(),
+                newline: true,
+            });
+        }
+        if !text.trim_start().starts_with('{') {
+            return invalid("設定檔最外層必須是 JSON 物件");
+        }
+        let members: IndexMap<String, Box<RawValue>> = match serde_json::from_str(text) {
+            Ok(members) => members,
+            Err(error) => return invalid(format!("無法解析 JSON：{error}")),
+        };
+        let servers = match members
+            .get("mcpServers")
+            .map(|raw| serde_json::from_str(raw.get()))
+        {
+            None => Map::new(),
+            Some(Ok(Value::Object(servers))) => servers,
+            Some(_) => return invalid("MCP 區段的格式不正確"),
+        };
+        let indent = text
+            .split_once('\n')
+            .map(|(_, rest)| &rest[..rest.len() - rest.trim_start_matches([' ', '\t']).len()])
+            .filter(|indent| !indent.is_empty())
+            .unwrap_or("  ");
+        Ok(Self {
+            servers,
+            indent: indent.to_owned(),
+            newline: text.ends_with('\n'),
+            members,
+        })
+    }
+
+    fn to_text(&self) -> Result<String> {
+        let mut servers = Vec::new();
+        let format = serde_json::ser::PrettyFormatter::with_indent(self.indent.as_bytes());
+        self.servers
+            .serialize(&mut serde_json::Serializer::with_formatter(
+                &mut servers,
+                format,
+            ))?;
+        // JSON 字串內不會有換行字元，因此可直接替換來縮排。
+        let servers =
+            String::from_utf8_lossy(&servers).replace('\n', &format!("\n{}", self.indent));
+
+        let mut lines = Vec::new();
+        for (key, raw) in &self.members {
+            let value = match key.as_str() {
+                "mcpServers" if self.servers.is_empty() => continue,
+                "mcpServers" => servers.as_str(),
+                _ => raw.get(),
+            };
+            lines.push(format!(
+                "{}{}: {value}",
+                self.indent,
+                Value::from(key.as_str())
+            ));
+        }
+        if !self.servers.is_empty() && !self.members.contains_key("mcpServers") {
+            lines.push(format!("{}\"mcpServers\": {servers}", self.indent));
+        }
+        if lines.is_empty() {
+            return Ok(String::new());
+        }
+        let end = if self.newline { "\n" } else { "" };
+        Ok(format!("{{\n{}\n}}{end}", lines.join(",\n")))
+    }
+}
+
 /// 已解析的設定檔。未受管理的內容（含 TOML 註解）會原樣保留。
 pub enum ConfigFile {
-    Json(Map<String, Value>),
+    Json(JsonFile),
     /// `[mcp_servers.<名稱>]`
     TomlTables(DocumentMut),
     /// `[[mcp_servers]]`
@@ -155,16 +243,7 @@ impl ConfigFile {
             Err(error) => invalid(format!("無法解析 TOML：{}", error.message())),
         };
         let file = match tool {
-            Tool::Claude | Tool::Antigravity => {
-                if text.trim().is_empty() {
-                    return Ok(Self::Json(Map::new()));
-                }
-                match serde_json::from_str(text) {
-                    Ok(Value::Object(map)) => Self::Json(map),
-                    Ok(_) => return invalid("設定檔最外層必須是 JSON 物件"),
-                    Err(error) => return invalid(format!("無法解析 JSON：{error}")),
-                }
-            }
+            Tool::Claude | Tool::Antigravity => Self::Json(JsonFile::parse(text)?),
             Tool::Codex => Self::TomlTables(toml()?),
             Tool::Vibe => {
                 let mut doc = toml()?;
@@ -180,9 +259,8 @@ impl ConfigFile {
             }
         };
         let valid = match &file {
-            Self::Json(map) => map.get("mcpServers").is_none_or(Value::is_object),
             Self::TomlTables(doc) => doc.get("mcp_servers").is_none_or(Item::is_table_like),
-            Self::TomlArray(_) => true,
+            Self::Json(_) | Self::TomlArray(_) => true,
         };
         if valid {
             Ok(file)
@@ -191,9 +269,27 @@ impl ConfigFile {
         }
     }
 
+    pub fn names(&self) -> Vec<String> {
+        match self {
+            Self::Json(file) => file.servers.keys().cloned().collect(),
+            Self::TomlTables(doc) => doc
+                .get("mcp_servers")
+                .and_then(Item::as_table_like)
+                .map(|servers| servers.iter().map(|(name, _)| name.to_owned()).collect())
+                .unwrap_or_default(),
+            Self::TomlArray(doc) => doc
+                .get("mcp_servers")
+                .and_then(Item::as_array_of_tables)
+                .into_iter()
+                .flat_map(ArrayOfTables::iter)
+                .filter_map(|table| Some(table.get("name")?.as_str()?.to_owned()))
+                .collect(),
+        }
+    }
+
     pub fn get(&self, name: &str) -> Option<Value> {
         match self {
-            Self::Json(map) => map.get("mcpServers")?.get(name).cloned(),
+            Self::Json(file) => file.servers.get(name).cloned(),
             Self::TomlTables(doc) => doc
                 .get("mcp_servers")?
                 .as_table_like()?
@@ -210,9 +306,8 @@ impl ConfigFile {
 
     pub fn set(&mut self, name: &str, value: &Value) {
         match self {
-            Self::Json(map) => {
-                let servers = map.entry("mcpServers").or_insert_with(|| json!({}));
-                servers[name] = value.clone();
+            Self::Json(file) => {
+                file.servers.insert(name.to_owned(), value.clone());
             }
             Self::TomlTables(doc) => {
                 let servers = doc.entry("mcp_servers").or_insert_with(|| {
@@ -248,13 +343,8 @@ impl ConfigFile {
 
     pub fn remove(&mut self, name: &str) {
         match self {
-            Self::Json(map) => {
-                if let Some(Value::Object(servers)) = map.get_mut("mcpServers") {
-                    servers.shift_remove(name);
-                    if servers.is_empty() {
-                        map.shift_remove("mcpServers");
-                    }
-                }
+            Self::Json(file) => {
+                file.servers.shift_remove(name);
             }
             Self::TomlTables(doc) => {
                 if let Some(servers) = doc.get_mut("mcp_servers").and_then(Item::as_table_like_mut)
@@ -282,8 +372,7 @@ impl ConfigFile {
     /// 序列化；沒有任何內容時為 `None`，代表檔案可以刪除。
     pub fn to_text(&self) -> Result<Option<String>> {
         let text = match self {
-            Self::Json(map) if map.is_empty() => String::new(),
-            Self::Json(map) => serde_json::to_string_pretty(map)? + "\n",
+            Self::Json(file) => file.to_text()?,
             Self::TomlTables(doc) | Self::TomlArray(doc) => doc.to_string(),
         };
         Ok((!text.trim().is_empty()).then_some(text))
@@ -326,7 +415,6 @@ fn toml_to_json(value: &toml_edit::Value) -> Value {
     }
 }
 
-/// `render` 只會產生字串、陣列與物件。
 fn json_to_toml(value: &Value) -> toml_edit::Value {
     match value {
         Value::Array(list) => list.iter().map(json_to_toml).collect::<Array>().into(),
@@ -336,7 +424,13 @@ fn json_to_toml(value: &Value) -> toml_edit::Value {
             .collect::<InlineTable>()
             .into(),
         Value::String(text) => text.as_str().into(),
-        other => other.to_string().into(),
+        Value::Bool(flag) => (*flag).into(),
+        Value::Number(number) => match (number.as_i64(), number.as_f64()) {
+            (Some(number), _) => number.into(),
+            (None, Some(number)) => number.into(),
+            (None, None) => number.to_string().into(),
+        },
+        Value::Null => "".into(),
     }
 }
 

@@ -105,7 +105,7 @@ export function RepoImport({ run, busy, onClose }: { onClose: () => void } & Act
             </label>
             <input type="search" aria-label="搜尋儲存庫中的 Skill" placeholder={`搜尋 ${scan.skills.length} 個 Skill`} value={query} onChange={(event) => setQuery(event.target.value)} />
           </div>
-          <ul className="repo-skills">
+          <ul className="pick-list">
             {visible.map((skill) => (
               <li key={skill.path}>
                 <label>

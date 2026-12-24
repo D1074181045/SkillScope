@@ -274,6 +274,17 @@ pub fn remove(path: &Path) -> Result<()> {
 }
 
 pub fn write_atomic(path: &Path, content: &str) -> Result<()> {
+    write_checked(path, content, || Ok(true)).map(|_| ())
+}
+
+/// 只在內容仍是 `original` 時取代；期間被其他程式改過則不寫入並回傳 `false`。
+pub fn write_if_unchanged(path: &Path, content: &str, original: Option<&str>) -> Result<bool> {
+    write_checked(path, content, || {
+        Ok(read_optional(path)?.as_deref() == original)
+    })
+}
+
+fn write_checked(path: &Path, content: &str, ready: impl FnOnce() -> Result<bool>) -> Result<bool> {
     // 設定檔若是連結，改寫它指向的檔案，保留連結。
     let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let path = resolved.as_path();
@@ -291,8 +302,12 @@ pub fn write_atomic(path: &Path, content: &str) -> Result<()> {
                 .at(path)?;
         }
     }
+    // 其他內容都準備好才檢查，讓檢查與取代之間的空檔盡量短。
+    if !ready()? {
+        return Ok(false);
+    }
     file.persist(path).map_err(|error| error.error).at(path)?;
-    Ok(())
+    Ok(true)
 }
 
 pub fn read_optional(path: &Path) -> Result<Option<String>> {
@@ -300,5 +315,22 @@ pub fn read_optional(path: &Path) -> Result<Option<String>> {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).at(path),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn does_not_overwrite_concurrent_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.json");
+        assert!(write_if_unchanged(&path, "1", None).unwrap());
+        assert!(!write_if_unchanged(&path, "2", None).unwrap());
+        assert!(!write_if_unchanged(&path, "2", Some("0")).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "1");
+        assert!(write_if_unchanged(&path, "2", Some("1")).unwrap());
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
     }
 }

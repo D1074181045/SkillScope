@@ -6,11 +6,13 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde_json::{Map, Value};
 
 use crate::files::{self, ASSET_LIMITS, SKILL_LIMITS};
+use crate::global::ItemStatus;
 use crate::import::{self, ImportOutcome, ImportStatus};
 use crate::model::*;
-use crate::remote::{self, RepoScan, RepoSkill, RepoSkillStatus};
+use crate::remote::{self, RepoScan, RepoSkill};
 use crate::{IoContext, Result, git, invalid};
 
 const SCHEMA: &str = "
@@ -32,7 +34,8 @@ CREATE TABLE projects (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
     path TEXT NOT NULL UNIQUE,
-    git_exclude INTEGER NOT NULL DEFAULT 1
+    git_exclude INTEGER NOT NULL DEFAULT 1,
+    is_global INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE project_tools (
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -49,6 +52,7 @@ CREATE TABLE project_mcps (
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     mcp_id INTEGER NOT NULL REFERENCES mcps(id) ON DELETE CASCADE,
     tool TEXT NOT NULL,
+    extra TEXT,
     PRIMARY KEY (project_id, mcp_id, tool)
 );
 -- 已寫入專案的項目。kind 為 skill 或 mcp；slot 為 Skill 群組或工具。
@@ -62,11 +66,18 @@ CREATE TABLE deployments (
     applied_at INTEGER NOT NULL,
     PRIMARY KEY (project_id, kind, slot, name)
 );
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
+";
+
+const UPGRADE_1: &str = "
+ALTER TABLE projects ADD COLUMN is_global INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE project_mcps ADD COLUMN extra TEXT;
+PRAGMA user_version = 2;
 ";
 
 pub struct App {
     data_dir: PathBuf,
+    home: Option<PathBuf>,
     conn: Mutex<Connection>,
     /// 最近一次從網址掃描的結果，等使用者選擇後匯入。
     scan: Mutex<Option<Scan>>,
@@ -96,7 +107,15 @@ impl App {
         }
     }
 
-    pub fn open(data_dir: &Path) -> Result<Self> {
+    /// 全域設定所在的使用者資料夾；可用 `SKILLSCOPE_HOME_DIR` 覆寫，供測試使用。
+    pub fn default_home() -> Option<PathBuf> {
+        match std::env::var_os("SKILLSCOPE_HOME_DIR") {
+            Some(dir) => Some(dir.into()),
+            None => dirs::home_dir(),
+        }
+    }
+
+    pub fn open(data_dir: &Path, home: Option<&Path>) -> Result<Self> {
         fs::create_dir_all(data_dir).at(data_dir)?;
         let data_dir = dunce::canonicalize(data_dir).at(data_dir)?;
         #[cfg(unix)]
@@ -110,20 +129,45 @@ impl App {
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
         match conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? {
             0 => conn.execute_batch(&format!("BEGIN;{SCHEMA}COMMIT;"))?,
-            1 => {}
+            1 => conn.execute_batch(&format!("BEGIN;{UPGRADE_1}COMMIT;"))?,
+            2 => {}
             _ => return invalid("資料庫由較新版本的 SkillScope 建立，請更新程式"),
         }
         let app = Self {
             data_dir,
+            home: home.and_then(|home| dunce::canonicalize(home).ok()),
             conn: Mutex::new(conn),
             scan: Mutex::new(None),
         };
-        app.collect_garbage(&app.conn());
+        {
+            let conn = app.conn();
+            app.ensure_global(&conn)?;
+            app.collect_garbage(&conn);
+        }
         Ok(app)
     }
 
     pub(crate) fn conn(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 建立代表全域設定的項目；使用者資料夾搬移後更新路徑。
+    fn ensure_global(&self, conn: &Connection) -> Result<()> {
+        let Some(home) = self.home.as_ref().and_then(|home| home.to_str()) else {
+            return Ok(());
+        };
+        if find_global(conn)?.is_some() {
+            conn.execute("UPDATE projects SET path = ?1 WHERE is_global = 1", [home])?;
+            return Ok(());
+        }
+        let transaction = conn.unchecked_transaction()?;
+        transaction.execute(
+            "INSERT INTO projects (name, path, git_exclude, is_global) VALUES ('全域', ?1, 0, 1)",
+            [home],
+        )?;
+        write_tools(&transaction, transaction.last_insert_rowid(), Tool::ALL)?;
+        transaction.commit()?;
+        Ok(())
     }
 
     pub(crate) fn backup_dir(&self) -> PathBuf {
@@ -157,7 +201,7 @@ impl App {
         self.asset_root(id).join(hash)
     }
 
-    fn staging(&self) -> Result<tempfile::TempDir> {
+    pub(crate) fn staging(&self) -> Result<tempfile::TempDir> {
         let dir = self.data_dir.join("tmp");
         fs::create_dir_all(&dir).at(&dir)?;
         tempfile::tempdir_in(&dir).at(&dir)
@@ -338,7 +382,7 @@ impl App {
         self.scan.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn import_skill(
+    pub(crate) fn import_skill(
         &self,
         conn: &Connection,
         dir: &Path,
@@ -488,44 +532,7 @@ impl App {
     }
 
     pub fn save_mcp(&self, id: Option<i64>, input: McpInput) -> Result<i64> {
-        let input = input.normalized()?;
-        let config = serde_json::to_string(&input)?;
-        let conn = self.conn();
-        let taken: Option<i64> = conn
-            .query_row(
-                "SELECT id FROM mcps WHERE name = ?1",
-                [&input.name],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if taken.is_some() && taken != id {
-            return invalid(format!("MCP 名稱「{}」已存在", input.name));
-        }
-        match id {
-            Some(id) => {
-                let changed = conn.execute(
-                    "UPDATE mcps SET name = ?2, config = ?3, updated_at = ?4 WHERE id = ?1",
-                    params![id, input.name, config, now()],
-                )?;
-                if changed == 0 {
-                    return invalid("找不到 MCP");
-                }
-                if input.transport == Transport::Sse {
-                    conn.execute(
-                        "DELETE FROM project_mcps WHERE mcp_id = ?1 AND tool <> 'claude'",
-                        [id],
-                    )?;
-                }
-                Ok(id)
-            }
-            None => {
-                conn.execute(
-                    "INSERT INTO mcps (name, config, updated_at) VALUES (?1, ?2, ?3)",
-                    params![input.name, config, now()],
-                )?;
-                Ok(conn.last_insert_rowid())
-            }
-        }
+        write_mcp(&self.conn(), id, input)
     }
 
     /// 上傳或更換附檔。壓縮檔與資料夾若只有一層外殼，會去掉外殼。
@@ -580,7 +587,8 @@ impl App {
     pub fn projects(&self) -> Result<Vec<Project>> {
         let conn = self.conn();
         let mut statement = conn.prepare(
-            "SELECT id, name, path, git_exclude FROM projects ORDER BY name COLLATE NOCASE",
+            "SELECT id, name, path, git_exclude, is_global FROM projects
+             ORDER BY is_global DESC, name COLLATE NOCASE",
         )?;
         let rows = statement
             .query_map([], project_row)?
@@ -598,10 +606,13 @@ impl App {
     pub fn add_project(&self, path: &Path, tools: &[Tool]) -> Result<i64> {
         let path = dunce::canonicalize(path).at(path)?;
         git::check_dir(&path)?;
-        // 家目錄下的 .claude、.agents 是全域設定，不是專案設定。
-        let home = dirs::home_dir().and_then(|home| dunce::canonicalize(home).ok());
-        if home.is_some_and(|home| home.starts_with(&path)) {
-            return invalid("不能把使用者資料夾或其上層加為專案");
+        // 使用者資料夾下的 .claude、.agents 是全域設定，不是專案設定。
+        if self
+            .home
+            .as_ref()
+            .is_some_and(|home| home.starts_with(&path))
+        {
+            return invalid("不能把使用者資料夾或其上層加為專案；請使用「全域」");
         }
         if path.starts_with(&self.data_dir) {
             return invalid("不能把 SkillScope 的資料夾加為專案");
@@ -644,7 +655,7 @@ impl App {
         let conn = self.conn();
         let transaction = conn.unchecked_transaction()?;
         transaction.execute(
-            "UPDATE projects SET name = ?2, git_exclude = ?3 WHERE id = ?1",
+            "UPDATE projects SET name = ?2, git_exclude = ?3 WHERE id = ?1 AND is_global = 0",
             params![id, name, git_exclude],
         )?;
         write_tools(&transaction, id, tools)?;
@@ -655,12 +666,19 @@ impl App {
     /// 只從 SkillScope 移除；已寫入專案的檔案保持原樣。
     pub fn delete_project(&self, id: i64) -> Result<()> {
         let conn = self.conn();
+        if find_global(&conn)? == Some(id) {
+            return invalid("全域設定不能移除");
+        }
         conn.execute("DELETE FROM projects WHERE id = ?1", [id])?;
         self.collect_garbage(&conn);
         Ok(())
     }
 
     pub fn set_skill(&self, project_id: i64, choice: SkillChoice, enabled: bool) -> Result<()> {
+        let conn = self.conn();
+        if choice.group == SkillGroup::Antigravity && find_global(&conn)? != Some(project_id) {
+            return invalid("專案內的 Antigravity 與 Codex、Vibe 共用同一個開關");
+        }
         let sql = if enabled {
             "INSERT OR IGNORE INTO project_skills (project_id, skill_id, skill_group)
              VALUES (?1, ?2, ?3)"
@@ -668,7 +686,7 @@ impl App {
             "DELETE FROM project_skills
              WHERE project_id = ?1 AND skill_id = ?2 AND skill_group = ?3"
         };
-        self.conn().execute(
+        conn.execute(
             sql,
             params![project_id, choice.skill_id, choice.group.as_str()],
         )?;
@@ -696,6 +714,47 @@ impl App {
     }
 }
 
+/// 新增或更新 MCP；`id` 為 `None` 代表新增。
+pub(crate) fn write_mcp(conn: &Connection, id: Option<i64>, input: McpInput) -> Result<i64> {
+    let input = input.normalized()?;
+    let config = serde_json::to_string(&input)?;
+    let taken: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM mcps WHERE name = ?1",
+            [&input.name],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if taken.is_some() && taken != id {
+        return invalid(format!("MCP 名稱「{}」已存在", input.name));
+    }
+    match id {
+        Some(id) => {
+            let changed = conn.execute(
+                "UPDATE mcps SET name = ?2, config = ?3, updated_at = ?4 WHERE id = ?1",
+                params![id, input.name, config, now()],
+            )?;
+            if changed == 0 {
+                return invalid("找不到 MCP");
+            }
+            if input.transport == Transport::Sse {
+                conn.execute(
+                    "DELETE FROM project_mcps WHERE mcp_id = ?1 AND tool <> 'claude'",
+                    [id],
+                )?;
+            }
+            Ok(id)
+        }
+        None => {
+            conn.execute(
+                "INSERT INTO mcps (name, config, updated_at) VALUES (?1, ?2, ?3)",
+                params![input.name, config, now()],
+            )?;
+            Ok(conn.last_insert_rowid())
+        }
+    }
+}
+
 /// 把掃描到的項目與庫中的內容比對。
 fn describe(conn: &Connection, item: &remote::Candidate) -> Result<RepoSkill> {
     let path = item.path.clone();
@@ -706,7 +765,7 @@ fn describe(conn: &Connection, item: &remote::Candidate) -> Result<RepoSkill> {
                 name: path.rsplit('/').next().unwrap_or("").to_owned(),
                 path,
                 description: String::new(),
-                status: RepoSkillStatus::Invalid,
+                status: ItemStatus::Invalid,
                 message: Some(message.clone()),
             });
         }
@@ -723,9 +782,9 @@ fn describe(conn: &Connection, item: &remote::Candidate) -> Result<RepoSkill> {
         name: meta.name.clone(),
         description: meta.description.clone(),
         status: match old {
-            None => RepoSkillStatus::New,
-            Some(old) if old == *hash => RepoSkillStatus::Same,
-            Some(_) => RepoSkillStatus::Differs,
+            None => ItemStatus::New,
+            Some(old) if old == *hash => ItemStatus::Same,
+            Some(_) => ItemStatus::Differs,
         },
         message: None,
     })
@@ -775,6 +834,7 @@ fn project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         exists: Path::new(&path).is_dir(),
         path,
         git_exclude: row.get(3)?,
+        global: row.get(4)?,
         tools: Vec::new(),
         skills: Vec::new(),
         mcps: Vec::new(),
@@ -816,10 +876,18 @@ fn load_choices(conn: &Connection, mut project: Project) -> Result<Project> {
     Ok(project)
 }
 
+pub(crate) fn find_global(conn: &Connection) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row("SELECT id FROM projects WHERE is_global = 1", [], |row| {
+            row.get(0)
+        })
+        .optional()?)
+}
+
 pub(crate) fn find_project(conn: &Connection, id: i64) -> Result<Project> {
     let project = conn
         .query_row(
-            "SELECT id, name, path, git_exclude FROM projects WHERE id = ?1",
+            "SELECT id, name, path, git_exclude, is_global FROM projects WHERE id = ?1",
             [id],
             project_row,
         )
@@ -828,6 +896,23 @@ pub(crate) fn find_project(conn: &Connection, id: i64) -> Result<Project> {
         Some(project) => load_choices(conn, project),
         None => invalid("找不到專案"),
     }
+}
+
+/// 收進庫中時保留的欄位：工具支援，但 SkillScope 不管理。
+pub(crate) fn find_extra(
+    conn: &Connection,
+    project_id: i64,
+    choice: McpChoice,
+) -> Result<Map<String, Value>> {
+    let extra: Option<String> = conn.query_row(
+        "SELECT extra FROM project_mcps WHERE project_id = ?1 AND mcp_id = ?2 AND tool = ?3",
+        params![project_id, choice.mcp_id, choice.tool.as_str()],
+        |row| row.get(0),
+    )?;
+    Ok(match extra {
+        Some(extra) => serde_json::from_str(&extra)?,
+        None => Map::new(),
+    })
 }
 
 pub(crate) fn find_skill(conn: &Connection, id: i64) -> Result<(String, String)> {
@@ -858,9 +943,39 @@ mod tests {
     use crate::remote::tests::{archive, skill};
 
     #[test]
+    fn upgrades_first_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let project = temp.path().join("project");
+        fs::create_dir(&home).unwrap();
+        fs::create_dir(&project).unwrap();
+        let data = temp.path().join("data");
+        let app = App::open(&data, None).unwrap();
+        app.add_project(&project, Tool::ALL).unwrap();
+        app.conn()
+            .execute_batch(
+                "ALTER TABLE projects DROP COLUMN is_global;
+                 ALTER TABLE project_mcps DROP COLUMN extra; PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        drop(app);
+
+        for _ in 0..2 {
+            let app = App::open(&data, Some(&home)).unwrap();
+            let projects = app.projects().unwrap();
+            let names: Vec<_> = projects
+                .iter()
+                .map(|item| (item.name.as_str(), item.global))
+                .collect();
+            assert_eq!(names, [("全域", true), ("project", false)]);
+            assert_eq!(projects[0].tools, Tool::ALL);
+        }
+    }
+
+    #[test]
     fn imports_only_selected_skills_from_repository() {
         let temp = tempfile::tempdir().unwrap();
-        let app = App::open(temp.path()).unwrap();
+        let app = App::open(temp.path(), None).unwrap();
         let scan = |b: &str| {
             let files = [
                 ("skills/a/SKILL.md", skill("a")),
@@ -878,10 +993,7 @@ mod tests {
         };
 
         let first = scan("1");
-        assert_eq!(
-            statuses(&first),
-            [RepoSkillStatus::New, RepoSkillStatus::New]
-        );
+        assert_eq!(statuses(&first), [ItemStatus::New, ItemStatus::New]);
         assert!(app.import_repo(first.id, &["skills/c".into()]).is_err());
         let outcomes = app.import_repo(first.id, &["skills/b".into()]).unwrap();
         assert_eq!(outcomes[0].status, ImportStatus::Added);
@@ -893,15 +1005,9 @@ mod tests {
             .collect();
         assert_eq!(names, ["b"]);
 
-        assert_eq!(
-            statuses(&scan("1")),
-            [RepoSkillStatus::New, RepoSkillStatus::Same]
-        );
+        assert_eq!(statuses(&scan("1")), [ItemStatus::New, ItemStatus::Same]);
         let changed = scan("2");
-        assert_eq!(
-            statuses(&changed),
-            [RepoSkillStatus::New, RepoSkillStatus::Differs]
-        );
+        assert_eq!(statuses(&changed), [ItemStatus::New, ItemStatus::Differs]);
         let outcomes = app.import_repo(changed.id, &["skills/b".into()]).unwrap();
         assert_eq!(outcomes[0].status, ImportStatus::Updated);
 

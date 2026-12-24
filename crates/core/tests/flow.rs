@@ -20,7 +20,10 @@ impl Env {
         let root = dunce::canonicalize(temp.path()).unwrap();
         let project = root.join("my project");
         fs::create_dir(&project).unwrap();
-        let app = App::open(&root.join("data")).unwrap();
+        // 務必使用假的使用者資料夾，不可碰到真正的全域設定。
+        let home = root.join("home");
+        fs::create_dir(&home).unwrap();
+        let app = App::open(&root.join("data"), Some(&home)).unwrap();
         let id = app.add_project(&project, Tool::ALL).unwrap();
         Self {
             _temp: temp,
@@ -562,4 +565,330 @@ fn sse_only_for_claude() {
         tool: Tool::Codex,
     };
     assert!(env.app.set_mcp(env.id, choice, true).is_err());
+}
+
+// ---- 全域 ----
+
+impl Env {
+    fn global(&self) -> Project {
+        self.app
+            .projects()
+            .unwrap()
+            .into_iter()
+            .find(|project| project.global)
+            .unwrap()
+    }
+
+    fn home(&self, path: &str) -> PathBuf {
+        self.root.join("home").join(path)
+    }
+
+    fn read_home(&self, path: &str) -> String {
+        fs::read_to_string(self.home(path)).unwrap()
+    }
+
+    fn apply_global(&self) -> ApplyReport {
+        self.app
+            .apply(self.global().id, &ApplyOptions::default())
+            .unwrap()
+    }
+}
+
+fn skill_text(name: &str, body: &str) -> String {
+    format!("---\nname: {name}\ndescription: 測試\n---\n{body}")
+}
+
+/// 模擬工具自己的狀態：高精度數字、不成對的跳脫字元與各種縮排都必須保持原樣。
+const CLAUDE_JSON: &str = r#"{
+  "cost": 0.12345678901234567890,
+  "big": 123456789012345678901234567890,
+  "history": ["截斷的表情 \ud83d", {"a":1,   "b":[ ]}],
+  "mcpServers": {
+    "mine": {
+      "command": "keep"
+    }
+  },
+  "projects": {
+      "C:/x": { "mcpServers": {} }
+  }
+}"#;
+
+#[test]
+fn global_cycle_keeps_other_settings() {
+    let env = Env::new();
+    write(&env.home(".claude.json"), CLAUDE_JSON);
+    write(&env.home(".codex/config.toml"), "model = \"x\" # 註解\n");
+    let global = env.global().id;
+    let skill = env.skill("demo", "v1");
+    let mcp = env.app.save_mcp(None, stdio("local")).unwrap();
+    for &group in SkillGroup::ALL {
+        env.app
+            .set_skill(
+                global,
+                SkillChoice {
+                    skill_id: skill,
+                    group,
+                },
+                true,
+            )
+            .unwrap();
+    }
+    for &tool in Tool::ALL {
+        env.app
+            .set_mcp(global, McpChoice { mcp_id: mcp, tool }, true)
+            .unwrap();
+    }
+    let plan = env.app.plan(global).unwrap();
+    assert_eq!(plan.secret_files.len(), 4);
+    let report = env.apply_global();
+    assert_eq!((report.changed, report.errors.len()), (7, 0), "{report:?}");
+    for path in [
+        ".claude/skills/demo/SKILL.md",
+        ".agents/skills/demo/SKILL.md",
+        ".gemini/config/skills/demo/SKILL.md",
+    ] {
+        assert!(env.read_home(path).contains("v1"));
+    }
+    let text = env.read_home(".claude.json");
+    let added = "    },\n    \"local\": {\n      \"type\": \"stdio\",\n      \"command\": \"npx\",";
+    assert!(text.contains(added), "{text}");
+    assert!(
+        env.read_home(".gemini/config/mcp_config.json")
+            .contains("\"local\"")
+    );
+    assert!(
+        env.read_home(".vibe/config.toml")
+            .contains("[[mcp_servers]]")
+    );
+    assert!(
+        env.app
+            .plan(global)
+            .unwrap()
+            .items
+            .iter()
+            .all(|item| item.action == Action::Unchanged)
+    );
+    // 專案不受影響。
+    assert!(env.actions().is_empty());
+
+    for &group in SkillGroup::ALL {
+        env.app
+            .set_skill(
+                global,
+                SkillChoice {
+                    skill_id: skill,
+                    group,
+                },
+                false,
+            )
+            .unwrap();
+    }
+    for &tool in Tool::ALL {
+        env.app
+            .set_mcp(global, McpChoice { mcp_id: mcp, tool }, false)
+            .unwrap();
+    }
+    assert_eq!(env.apply_global().changed, 7);
+    assert_eq!(env.read_home(".claude.json"), CLAUDE_JSON);
+    assert_eq!(
+        env.read_home(".codex/config.toml"),
+        "model = \"x\" # 註解\n"
+    );
+    assert_eq!(env.read_home(".gemini/config/mcp_config.json"), "{}\n");
+    assert!(env.home(".claude/skills").is_dir() && !env.home(".claude/skills/demo").exists());
+
+    // 備份只含被取代的項目，不含工具的其他資料。
+    let backups = env.root.join("data/backups").join(global.to_string());
+    let backup = fs::read_dir(backups)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let kept = fs::read_to_string(backup.join(".claude.json.entries.json")).unwrap();
+    assert!(kept.contains("\"local\"") && !kept.contains("history") && !kept.contains("mine"));
+    assert!(!backup.join(".claude.json").exists());
+}
+
+#[test]
+fn global_scope_is_guarded() {
+    let env = Env::new();
+    let global = env.global().id;
+    let skill = env.skill("demo", "v1");
+    let choice = SkillChoice {
+        skill_id: skill,
+        group: SkillGroup::Antigravity,
+    };
+    assert!(env.app.set_skill(env.id, choice, true).is_err());
+    assert!(env.app.delete_project(global).is_err());
+    assert!(env.app.add_project(&env.home(""), Tool::ALL).is_err());
+    env.app
+        .update_project(global, "改名", &[Tool::Codex, Tool::Vibe], true)
+        .unwrap();
+    let project = env.global();
+    assert_eq!(
+        (project.name.as_str(), project.git_exclude),
+        ("全域", false)
+    );
+
+    // 沒勾選 Antigravity 時不寫入它的資料夾；同名的舊位置會提醒。
+    write(&env.home(".codex/skills/demo/SKILL.md"), "舊的");
+    env.app.set_skill(global, choice, true).unwrap();
+    env.app
+        .set_skill(
+            global,
+            SkillChoice {
+                group: SkillGroup::Agents,
+                ..choice
+            },
+            true,
+        )
+        .unwrap();
+    let plan = env.app.plan(global).unwrap();
+    assert_eq!(plan.items.len(), 1);
+    assert!(
+        plan.items[0]
+            .note
+            .as_ref()
+            .unwrap()
+            .contains("~/.codex/skills")
+    );
+    env.apply_global();
+    assert!(env.home(".agents/skills/demo").exists() && !env.home(".gemini").exists());
+    assert_eq!(env.read_home(".codex/skills/demo/SKILL.md"), "舊的");
+}
+
+#[test]
+fn collects_existing_global_items() {
+    let env = Env::new();
+    let (v1, v2) = (skill_text("demo", "v1"), skill_text("demo", "v2"));
+    write(&env.home(".claude/skills/demo/SKILL.md"), &v1);
+    write(&env.home(".agents/skills/demo/SKILL.md"), &v1);
+    write(&env.home(".gemini/config/skills/demo/SKILL.md"), &v2);
+    write(
+        &env.home(".codex/skills/other/SKILL.md"),
+        &skill_text("other", ""),
+    );
+    write(
+        &env.home(".codex/skills/.system/x/SKILL.md"),
+        &skill_text("x", ""),
+    );
+    write(
+        &env.home(".claude/skills/folder/SKILL.md"),
+        &skill_text("renamed", ""),
+    );
+    write(&env.home(".claude/skills/bad/SKILL.md"), "x");
+    let claude = r#"{"numStartups":3,"mcpServers":{"same":{"type":"stdio","command":"run"},"off":{"command":"x","disabled":true},"bad name":{"command":"x"}}}"#;
+    write(&env.home(".claude.json"), claude);
+    let codex = "[mcp_servers.same]\ncommand = \"run\"\nstartup_timeout_sec = 9\nenabled = true\nenv_vars = [\"A\"]\n";
+    write(&env.home(".codex/config.toml"), codex);
+    let vibe = "[[mcp_servers]]\nname = \"web\"\ntransport = \"streamable-http\"\nurl = \"https://e.com/m?key=1\"\nauth = { type = \"static\", headers = { Authorization = \"t\" } }\n";
+    write(&env.home(".vibe/config.toml"), vibe);
+
+    let items = env.app.scan_global().unwrap();
+    let find = |location: &str, name: &str| {
+        items
+            .iter()
+            .find(|item| item.location == location && item.name == name)
+            .unwrap_or_else(|| panic!("{location} {name} {items:#?}"))
+    };
+    let usable: Vec<_> = items
+        .iter()
+        .filter(|item| item.status != ItemStatus::Invalid)
+        .collect();
+    assert_eq!(usable.len(), 8, "{items:#?}");
+    assert_eq!(items.len(), 11, "{items:#?}");
+    let first = find(".claude/skills/demo", "demo");
+    let second = find(".agents/skills/demo", "demo");
+    let third = find(".gemini/config/skills/demo", "demo");
+    let extra = find(".codex/config.toml", "same");
+    assert!(first.takeover && !find(".codex/skills/other", "other").takeover);
+    assert!(!find(".claude/skills/folder", "renamed").takeover);
+    assert!(
+        extra
+            .message
+            .as_ref()
+            .unwrap()
+            .contains("startup_timeout_sec")
+    );
+    assert_eq!(
+        find(".vibe/config.toml", "web").description,
+        "https://e.com/m"
+    );
+
+    // 同名不同內容不能一起選；過期或無法使用的項目會被拒絕。
+    let collect = |items: &[&GlobalItem]| {
+        env.app.collect_global(
+            &items
+                .iter()
+                .map(|item| item.key.clone())
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert!(collect(&[first, third]).is_err());
+    assert!(collect(&[find(".claude.json", "off")]).is_err());
+    assert!(env.app.collect_global(&["skill:x:1".into()]).is_err());
+    assert!(env.app.skills().unwrap().is_empty());
+
+    let same = find(".claude.json", "same");
+    let web = find(".vibe/config.toml", "web");
+    let other = find(".codex/skills/other", "other");
+    let outcomes = collect(&[first, second, same, extra, web, other]).unwrap();
+    assert!(
+        outcomes
+            .iter()
+            .all(|item| item.status != ImportStatus::Failed),
+        "{outcomes:?}"
+    );
+    assert_eq!(
+        (
+            env.app.skills().unwrap().len(),
+            env.app.mcps().unwrap().len()
+        ),
+        (2, 2)
+    );
+
+    // 接手後不需任何變更。
+    let global = env.global().id;
+    let plan = env.app.plan(global).unwrap();
+    assert_eq!(plan.items.len(), 5, "{plan:#?}");
+    assert!(
+        plan.items
+            .iter()
+            .all(|item| item.action == Action::Unchanged),
+        "{plan:#?}"
+    );
+    assert_eq!(env.read_home(".claude.json"), claude);
+
+    // 之後更新 MCP，工具自己的其他欄位仍原樣保留。
+    let mcps = env.app.mcps().unwrap();
+    let mcp = mcps.iter().find(|mcp| mcp.input.name == "same").unwrap();
+    let input = McpInput {
+        command: "run2".into(),
+        ..mcp.input.clone()
+    };
+    env.app.save_mcp(Some(mcp.id), input).unwrap();
+    assert_eq!(env.apply_global().changed, 2);
+    let config: toml_edit::DocumentMut = env.read_home(".codex/config.toml").parse().unwrap();
+    let entry = &config["mcp_servers"]["same"];
+    assert_eq!(entry["command"].as_str(), Some("run2"));
+    assert_eq!(entry["startup_timeout_sec"].as_integer(), Some(9));
+    assert_eq!(
+        (entry["enabled"].as_bool(), entry["env_vars"][0].as_str()),
+        (Some(true), Some("A"))
+    );
+    assert_eq!(env.read_home(".vibe/config.toml"), vibe);
+
+    // 已管理的不再列出；剩下的同名版本會標示與庫中不同。
+    let items = env.app.scan_global().unwrap();
+    assert!(
+        !items
+            .iter()
+            .any(|item| item.location == ".claude/skills/demo")
+    );
+    let third = items
+        .iter()
+        .find(|item| item.location == third.location)
+        .unwrap();
+    assert_eq!(third.status, ItemStatus::Differs);
 }

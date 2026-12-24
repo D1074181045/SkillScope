@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 
 export type Tool = "claude" | "codex" | "antigravity" | "vibe";
-export type SkillGroup = "claude" | "agents";
+export type SkillGroup = "claude" | "agents" | "antigravity";
+export type ItemStatus = "new" | "same" | "differs" | "invalid";
 export type Transport = "stdio" | "http" | "sse";
 
 export const TOOLS: { id: Tool; label: string }[] = [
@@ -37,7 +38,7 @@ export interface RepoSkill {
   path: string;
   name: string;
   description: string;
-  status: "new" | "same" | "differs" | "invalid";
+  status: ItemStatus;
   message: string | null;
 }
 
@@ -45,6 +46,20 @@ export interface RepoScan {
   id: number;
   url: string;
   skills: RepoSkill[];
+}
+
+/** 尚未由 SkillScope 管理的全域項目。 */
+export interface GlobalItem {
+  key: string;
+  kind: "skill" | "mcp";
+  name: string;
+  description: string;
+  location: string;
+  status: ItemStatus;
+  /** 相同代表內容相同，可以一起選。 */
+  content: string;
+  takeover: boolean;
+  message: string | null;
 }
 
 export interface KeyValue {
@@ -84,6 +99,8 @@ export interface McpChoice {
 
 export interface Project {
   id: number;
+  /** 使用者資料夾的全域設定，而不是一個專案。 */
+  global: boolean;
   name: string;
   path: string;
   exists: boolean;
@@ -116,6 +133,7 @@ export interface Plan {
   errors: FileError[];
   tracked_secrets: string[];
   git_unknown: boolean;
+  secret_files: string[];
 }
 
 export type Resolution = "overwrite" | "release";
@@ -130,6 +148,10 @@ export interface ApplyReport {
   skipped: number;
   errors: FileError[];
 }
+
+/** 工具讀取哪一組 Skill：專案內三個工具共用，全域的 Antigravity 則分開。 */
+export const skillGroup = (tool: Tool, global: boolean): SkillGroup =>
+  tool === "claude" ? "claude" : global && tool === "antigravity" ? "antigravity" : "agents";
 
 export const api = {
   skills: () => invoke<Skill[]>("list_skills"),
@@ -164,6 +186,9 @@ export const api = {
     invoke<void>("set_skill", { projectId, choice, enabled }),
   setMcp: (projectId: number, choice: McpChoice, enabled: boolean) =>
     invoke<void>("set_mcp", { projectId, choice, enabled }),
+
+  scanGlobal: () => invoke<GlobalItem[]>("scan_global"),
+  collectGlobal: (keys: string[]) => invoke<ImportOutcome[]>("collect_global", { keys }),
 
   plan: (id: number) => invoke<Plan>("plan_project", { id }),
   apply: (id: number, options: ApplyOptions) =>

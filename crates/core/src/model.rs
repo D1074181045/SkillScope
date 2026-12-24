@@ -35,10 +35,12 @@ text_enum!(Tool {
     Vibe = "vibe",
 });
 
-// Codex、Antigravity、Vibe 讀同一個 `.agents/skills`，所以 Skill 只能分兩組。
+// 專案內 Codex、Antigravity、Vibe 讀同一個 `.agents/skills`，所以 Skill 只能分兩組；
+// 全域的 Antigravity 使用自己的資料夾，因此多一組。
 text_enum!(SkillGroup {
     Claude = "claude",
     Agents = "agents",
+    Antigravity = "antigravity",
 });
 
 text_enum!(Transport {
@@ -57,9 +59,10 @@ impl Tool {
         }
     }
 
-    pub fn skill_group(self) -> SkillGroup {
+    pub fn skill_group(self, global: bool) -> SkillGroup {
         match self {
             Self::Claude => SkillGroup::Claude,
+            Self::Antigravity if global => SkillGroup::Antigravity,
             Self::Codex | Self::Antigravity | Self::Vibe => SkillGroup::Agents,
         }
     }
@@ -70,11 +73,12 @@ impl Tool {
 }
 
 impl SkillGroup {
-    /// 專案內的 Skill 資料夾（以 `/` 分隔的相對路徑）。
+    /// Skill 資料夾，相對於專案或使用者資料夾，以 `/` 分隔。
     pub fn dir(self) -> &'static str {
         match self {
             Self::Claude => ".claude/skills",
             Self::Agents => ".agents/skills",
+            Self::Antigravity => ".gemini/config/skills",
         }
     }
 }
@@ -222,6 +226,8 @@ pub struct Mcp {
 #[derive(Debug, Clone, Serialize)]
 pub struct Project {
     pub id: i64,
+    /// 代表使用者資料夾的全域設定，而不是一個專案。
+    pub global: bool,
     pub name: String,
     pub path: String,
     pub exists: bool,

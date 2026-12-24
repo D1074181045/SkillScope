@@ -165,7 +165,7 @@ pub fn parse_mcp_json(text: &str) -> Result<Vec<McpInput>> {
     Ok(result)
 }
 
-fn parse_server(name: &str, map: &Map<String, Value>) -> Result<McpInput> {
+pub(crate) fn parse_server(name: &str, map: &Map<String, Value>) -> Result<McpInput> {
     let text = |value: &Value| match value {
         Value::String(text) => text.clone(),
         other => other.to_string(),
@@ -179,8 +179,8 @@ fn parse_server(name: &str, map: &Map<String, Value>) -> Result<McpInput> {
             .map(&text)
             .collect()
     };
-    let pairs = |key: &str| -> Vec<KeyValue> {
-        map.get(key)
+    let pairs = |value: Option<&Value>| -> Vec<KeyValue> {
+        value
             .and_then(Value::as_object)
             .into_iter()
             .flatten()
@@ -226,10 +226,15 @@ fn parse_server(name: &str, map: &Map<String, Value>) -> Result<McpInput> {
         transport,
         command,
         args,
-        env: pairs("env"),
+        env: pairs(map.get("env")),
         cwd: get("cwd"),
         url,
-        headers: pairs("headers"),
+        // Codex 用 `http_headers`，Vibe 放在 `auth.headers`。
+        headers: pairs(
+            map.get("headers")
+                .or_else(|| map.get("http_headers"))
+                .or_else(|| map.get("auth")?.get("headers")),
+        ),
     })
 }
 

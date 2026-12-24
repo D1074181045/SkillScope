@@ -50,6 +50,7 @@ textarea { width: 100%; resize: vertical; font-family: "Cascadia Mono", Consolas
 .list li button { width: 100%; text-align: left; display: grid; border-color: transparent; background: none; }
 .list li strong { display: flex; justify-content: space-between; gap: 8px; }
 .list li small, .list li strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.global-mark { margin-left: 6px; color: var(--muted); cursor: help; }
 .badge { color: var(--warn); font-size: 12px; font-weight: 400; }
 .empty, .hint { color: var(--muted); padding: 10px 14px; }
 .hint { font-size: 12px; padding: 6px 0 0; }
@@ -107,11 +108,11 @@ dialog footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12p
 .toast { inset: auto 18px 70px auto; margin: 0; color: inherit; max-width: min(520px, 80vw); }
 .toast:popover-open { display: flex; gap: 12px; align-items: start; padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); box-shadow: 0 6px 24px rgb(0 0 0 / 0.18); white-space: pre-wrap; overflow-wrap: anywhere; }
 .repo-url { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
-.repo-skills { border-top: 1px solid var(--line); }
-.repo-skills li { border-bottom: 1px solid var(--line); }
-.repo-skills label { display: grid; grid-template-columns: 16px 1fr; gap: 12px; padding: 9px 4px; }
-.repo-skills label > input { margin-top: 3px; }
-.repo-skills p { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.pick-list { border-top: 1px solid var(--line); }
+.pick-list li { border-bottom: 1px solid var(--line); }
+.pick-list label { display: grid; grid-template-columns: 16px 1fr; gap: 12px; padding: 9px 4px; }
+.pick-list label > input { margin-top: 3px; }
+.pick-list p { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .status { color: var(--warn); }
 .status.same { color: var(--muted); }
 .status.invalid { color: var(--danger); }

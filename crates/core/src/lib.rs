@@ -4,6 +4,7 @@ mod apply;
 mod config;
 mod files;
 mod git;
+mod global;
 mod import;
 mod model;
 mod remote;
@@ -12,9 +13,10 @@ mod store;
 pub use apply::{
     Action, ApplyOptions, ApplyReport, Conflict, FileError, Plan, PlanItem, Resolution,
 };
+pub use global::{GlobalItem, ItemStatus};
 pub use import::{ImportOutcome, ImportStatus, parse_mcp_json};
 pub use model::*;
-pub use remote::{RepoScan, RepoSkill, RepoSkillStatus};
+pub use remote::{RepoScan, RepoSkill};
 pub use store::App;
 
 #[derive(Debug, thiserror::Error)]

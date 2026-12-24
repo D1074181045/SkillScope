@@ -11,6 +11,7 @@ use serde::Serialize;
 use zip::ZipArchive;
 
 use crate::files::{self, SKILL_LIMITS};
+use crate::global::ItemStatus;
 use crate::import::{self, SkillMeta};
 use crate::{IoContext, Result, invalid};
 
@@ -19,24 +20,13 @@ const MAX_ENTRIES: usize = 100_000;
 /// 分支名稱最多嘗試幾段，例如 `feature/x/y` 是三段。
 const MAX_REF_PARTS: usize = 4;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RepoSkillStatus {
-    New,
-    /// 庫中已有相同內容。
-    Same,
-    /// 庫中有同名但內容不同的 Skill。
-    Differs,
-    Invalid,
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct RepoSkill {
     /// 儲存庫內的相對路徑；空字串代表根目錄。
     pub path: String,
     pub name: String,
     pub description: String,
-    pub status: RepoSkillStatus,
+    pub status: ItemStatus,
     pub message: Option<String>,
 }
 

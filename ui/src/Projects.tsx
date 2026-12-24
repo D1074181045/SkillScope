@@ -1,6 +1,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState } from "react";
-import { api, type ApplyReport, type Mcp, type Plan, type PlanItem, type Project, type Resolution, type Skill, type SkillGroup, TOOLS, type Tool, toolLabel } from "./api";
+import { api, type ApplyReport, type Mcp, type Plan, type PlanItem, type Project, type Resolution, type Skill, type SkillGroup, skillGroup, TOOLS, type Tool, toolLabel } from "./api";
+import { GlobalImport } from "./GlobalImport";
 import { type Actions, Modal } from "./ui";
 
 type Props = { skills: Skill[]; mcps: Mcp[]; projects: Project[] } & Actions;
@@ -16,8 +17,9 @@ const describe = (report: ApplyReport) => {
 export function Projects({ skills, mcps, projects, run, busy }: Props) {
   const [selectedId, setSelectedId] = useState<number>();
   const [plans, setPlans] = useState<Record<number, Plan | string>>({});
-  const [dialog, setDialog] = useState<"apply" | "remove">();
+  const [dialog, setDialog] = useState<"apply" | "remove" | "collect">();
   const selected = projects.find((project) => project.id === selectedId) ?? projects[0];
+  const global = projects.find((project) => project.global);
 
   // 每次資料更新後重新比對，讓「待套用」保持正確。
   useEffect(() => {
@@ -57,22 +59,29 @@ export function Projects({ skills, mcps, projects, run, busy }: Props) {
                     {project.name}
                     {pending > 0 && <span className="badge">{pending} 待套用</span>}
                   </strong>
-                  <small>{project.path}</small>
+                  <small>{project.global ? "套用到所有專案" : project.path}</small>
                 </button>
               </li>
             );
           })}
         </ul>
-        {projects.length === 0 && <p className="empty">先加入一個專案資料夾，再勾選要啟用的 Skill 與 MCP。</p>}
+        {!projects.some((project) => !project.global) && <p className="empty">先加入一個專案資料夾，再勾選要啟用的 Skill 與 MCP。</p>}
       </section>
       <section className="detail">
         {selected && (
           <>
-            <Settings key={selected.id} project={selected} run={run} busy={busy} onRemove={() => setDialog("remove")} />
+            <Settings
+              key={selected.id}
+              project={selected}
+              run={run}
+              busy={busy}
+              onRemove={() => setDialog("remove")}
+              onCollect={() => setDialog("collect")}
+            />
             {typeof plan === "string" && <p className="notice error">{plan}</p>}
-            <Matrix project={selected} skills={skills} mcps={mcps} run={run} busy={busy} />
+            <Matrix project={selected} global={selected.global ? undefined : global} skills={skills} mcps={mcps} run={run} busy={busy} />
             <div className="apply-bar">
-              <span>{typeof plan === "object" ? (pendingCount(plan) > 0 ? `${pendingCount(plan)} 項變更待套用` : "專案與設定一致") : ""}</span>
+              <span>{typeof plan === "object" ? (pendingCount(plan) > 0 ? `${pendingCount(plan)} 項變更待套用` : "已與勾選的內容一致") : ""}</span>
               <button
                 className="primary"
                 disabled={busy || typeof plan !== "object" || (pendingCount(plan) === 0 && plan.errors.length === 0)}
@@ -84,8 +93,10 @@ export function Projects({ skills, mcps, projects, run, busy }: Props) {
           </>
         )}
       </section>
+      {dialog === "collect" && <GlobalImport run={run} busy={busy} onClose={() => setDialog(undefined)} />}
       {dialog === "apply" && selected && typeof plan === "object" && (
         <ApplyDialog
+          global={selected.global}
           plan={plan}
           busy={busy}
           onClose={() => setDialog(undefined)}
@@ -119,7 +130,7 @@ export function Projects({ skills, mcps, projects, run, busy }: Props) {
   );
 }
 
-function Settings({ project, run, busy, onRemove }: { project: Project; onRemove: () => void } & Actions) {
+function Settings({ project, run, busy, onRemove, onCollect }: { project: Project; onRemove: () => void; onCollect: () => void } & Actions) {
   const [name, setName] = useState(project.name);
   const update = (patch: Partial<Project>) => run(() => api.updateProject({ ...project, ...patch }));
   const toggle = (tool: Tool) =>
@@ -127,20 +138,31 @@ function Settings({ project, run, busy, onRemove }: { project: Project; onRemove
   return (
     <header className="settings">
       <div className="row spread">
-        <input
-          className="title"
-          aria-label="專案名稱"
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          onBlur={() => {
-            if (!name.trim()) setName(project.name);
-            else if (name.trim() !== project.name) void update({ name });
-          }}
-          onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
-        />
-        <button className="danger" onClick={onRemove}>
-          移除專案
-        </button>
+        {project.global ? (
+          <>
+            <h2>全域</h2>
+            <button disabled={busy} onClick={onCollect}>
+              收進現有項目
+            </button>
+          </>
+        ) : (
+          <>
+            <input
+              className="title"
+              aria-label="專案名稱"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              onBlur={() => {
+                if (!name.trim()) setName(project.name);
+                else if (name.trim() !== project.name) void update({ name });
+              }}
+              onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
+            />
+            <button className="danger" onClick={onRemove}>
+              移除專案
+            </button>
+          </>
+        )}
       </div>
       <small className="path">{project.path}</small>
       <div className="row">
@@ -152,21 +174,53 @@ function Settings({ project, run, busy, onRemove }: { project: Project; onRemove
           </label>
         ))}
       </div>
-      <label className="check">
-        <input type="checkbox" disabled={busy} checked={project.git_exclude} onChange={(event) => void update({ git_exclude: event.target.checked })} />
-        不納入 Git（寫入 .git/info/exclude，下次套用時生效）
-      </label>
+      {!project.global && (
+        <label className="check">
+          <input type="checkbox" disabled={busy} checked={project.git_exclude} onChange={(event) => void update({ git_exclude: event.target.checked })} />
+          不納入 Git（寫入 .git/info/exclude，下次套用時生效）
+        </label>
+      )}
     </header>
   );
 }
 
-function Matrix({ project, skills, mcps, run, busy }: { project: Project; skills: Skill[]; mcps: Mcp[] } & Actions) {
-  const shared = project.tools.filter((tool) => tool !== "claude");
-  const groups: { id: SkillGroup; label: string }[] = [
-    ...(project.tools.includes("claude") ? [{ id: "claude" as const, label: "Claude Code" }] : []),
-    ...(shared.length > 0 ? [{ id: "agents" as const, label: shared.map(toolLabel).join(" + ") }] : []),
-  ];
+/** 同名時實際生效的版本；沒有查證過的工具不說明。 */
+const WINNER: Partial<Record<Tool, { skill?: string; mcp?: string }>> = {
+  claude: { skill: "同名時使用全域版本", mcp: "同名時使用專案版本" },
+  codex: { mcp: "同名時使用專案版本" },
+  vibe: { skill: "同名時使用專案版本", mcp: "同名時使用專案版本" },
+};
+
+function GlobalMark({ kind, tools }: { kind: "skill" | "mcp"; tools: Tool[] }) {
+  if (tools.length === 0) return null;
+  const detail = tools.map((tool) => {
+    const winner = WINNER[tool]?.[kind];
+    return toolLabel(tool) + (winner ? `（${winner}）` : "");
+  });
+  return (
+    <small className="global-mark" title={`全域已啟用：${detail.join("、")}`}>
+      全域
+    </small>
+  );
+}
+
+function Matrix({ project, global, skills, mcps, run, busy }: { project: Project; global?: Project; skills: Skill[]; mcps: Mcp[] } & Actions) {
   const tools = TOOLS.filter((tool) => project.tools.includes(tool.id));
+  const groups: { id: SkillGroup; tools: Tool[]; label: string }[] = [];
+  for (const { id, label } of tools) {
+    const group = groups.find((group) => group.id === skillGroup(id, project.global));
+    if (group) {
+      group.tools.push(id);
+      group.label += ` + ${label}`;
+    } else {
+      groups.push({ id: skillGroup(id, project.global), tools: [id], label });
+    }
+  }
+  const shared = groups.find((group) => group.tools.length > 1);
+  const globalSkill = (skill: number, tool: Tool) =>
+    global?.tools.includes(tool) && global.skills.some((choice) => choice.skill_id === skill && choice.group === skillGroup(tool, true));
+  const globalMcp = (mcp: number, tool: Tool) =>
+    global?.tools.includes(tool) && global.mcps.some((choice) => choice.mcp_id === mcp && choice.tool === tool);
   if (tools.length === 0) return <p className="empty">請至少勾選一個工具。</p>;
 
   return (
@@ -199,6 +253,7 @@ function Matrix({ project, skills, mcps, run, busy }: { project: Project; skills
                       checked={checked}
                       onChange={() => void run(() => api.setSkill(project.id, { skill_id: skill.id, group: group.id }, !checked))}
                     />
+                    <GlobalMark kind="skill" tools={group.tools.filter((tool) => globalSkill(skill.id, tool))} />
                   </td>
                 );
               })}
@@ -207,7 +262,7 @@ function Matrix({ project, skills, mcps, run, busy }: { project: Project; skills
         </tbody>
       </table>
       {skills.length === 0 && <p className="empty">Skill 庫是空的。</p>}
-      {shared.length > 1 && <p className="hint">{shared.map(toolLabel).join("、")} 讀取同一個 .agents/skills 資料夾，因此共用一個開關。</p>}
+      {shared && <p className="hint">{shared.tools.map(toolLabel).join("、")} 讀取同一個 .agents/skills 資料夾，因此共用一個開關。</p>}
       <table>
         <thead>
           <tr>
@@ -235,6 +290,7 @@ function Matrix({ project, skills, mcps, run, busy }: { project: Project; skills
                       checked={checked}
                       onChange={() => void run(() => api.setMcp(project.id, { mcp_id: mcp.id, tool: tool.id }, !checked))}
                     />
+                    <GlobalMark kind="mcp" tools={globalMcp(mcp.id, tool.id) ? [tool.id] : []} />
                   </td>
                 );
               })}
@@ -243,24 +299,26 @@ function Matrix({ project, skills, mcps, run, busy }: { project: Project; skills
         </tbody>
       </table>
       {mcps.length === 0 && <p className="empty">MCP 庫是空的。</p>}
-      <p className="hint">Codex 與 Vibe 只讀取受信任的專案；Claude Code 第一次使用專案 MCP 時會要求核准。</p>
+      {!project.global && <p className="hint">Codex 與 Vibe 只讀取受信任的專案；Claude Code 第一次使用專案 MCP 時會要求核准。</p>}
     </div>
   );
 }
 
 const ACTION_LABEL = { add: "新增", update: "更新", remove: "移除", unchanged: "未變更", conflict: "衝突" };
 const CONFLICT_LABEL = {
-  foreign: "專案中已有同名項目，不是由 SkillScope 寫入",
+  foreign: "已有同名項目，不是由 SkillScope 寫入",
   modified: "寫入後被手動改過，更新會蓋掉修改",
   modified_removal: "寫入後被手動改過，移除會刪掉修改",
 };
 
-function slotLabel(item: PlanItem) {
+function slotLabel(item: PlanItem, global: boolean) {
   if (item.kind === "mcp") return `MCP · ${toolLabel(item.slot)}`;
-  return `Skill · ${item.slot === "claude" ? "Claude Code" : ".agents 共用"}`;
+  if (item.slot !== "agents") return `Skill · ${toolLabel(item.slot)}`;
+  return `Skill · ${global ? "Codex + Vibe" : ".agents 共用"}`;
 }
 
 function ApplyDialog(props: {
+  global: boolean;
   plan: Plan;
   busy: boolean;
   onClose: () => void;
@@ -270,6 +328,7 @@ function ApplyDialog(props: {
   const [choices, setChoices] = useState<Record<string, Resolution | "skip">>({});
   const [allow, setAllow] = useState(false);
   const items = plan.items.filter((item) => item.action !== "unchanged");
+  const touchesClaude = props.global && items.some((item) => item.kind === "mcp" && item.slot === "claude");
   const needsConsent = plan.tracked_secrets.length > 0 || plan.git_unknown;
   const resolutions = Object.fromEntries(
     Object.entries(choices).filter((entry): entry is [string, Resolution] => entry[1] !== "skip"),
@@ -297,13 +356,21 @@ function ApplyDialog(props: {
           {error.target}：{error.message}（不處理此項目）
         </p>
       ))}
+      {touchesClaude && (
+        <p className="notice warning">~/.claude.json 也存有 Claude Code 自己的狀態，執行中會一直改寫。建議先關閉 Claude Code 再套用。</p>
+      )}
+      {props.global && plan.secret_files.length > 0 && (
+        <p className="notice warning">
+          機密值會以明文寫入 {plan.secret_files.map((file) => `~/${file}`).join("、")}，所有專案都會使用。
+        </p>
+      )}
       <ul className="plan">
         {items.map((item) => (
           <li key={item.key}>
             <span className={`tag ${item.action}`}>{ACTION_LABEL[item.action]}</span>
             <div>
-              <strong>{item.name}</strong> <small>{slotLabel(item)}</small>
-              <small className="path">{item.target}</small>
+              <strong>{item.name}</strong> <small>{slotLabel(item, props.global)}</small>
+              <small className="path">{props.global ? `~/${item.target}` : item.target}</small>
               {item.note && <small>{item.note}</small>}
               {item.conflict && (
                 <label>

@@ -13,7 +13,7 @@
 | 支援工具 | Claude Code、Codex、Antigravity、Mistral Vibe |
 | MCP 內容 | 設定為主，可選擇附上程式檔 |
 | Skill 部署 | 複製到專案 |
-| 啟用粒度 | 專案 × 工具 矩陣 |
+| 啟用粒度 | 專案 × 工具 矩陣，另有套用到所有專案的「全域」 |
 | 金鑰 | 直接存 SQLite（明文） |
 | 建置 | GitHub Actions 產生 Windows、macOS 執行檔 |
 
@@ -33,6 +33,21 @@
 - **SSE 只有 Claude Code 能用**。Codex、Antigravity、Vibe 不支援，矩陣中會停用該格並說明原因。
 - **專案需先被信任**：Codex 與 Vibe 只讀取受信任專案的設定；Claude Code 首次使用 `.mcp.json` 會要求核准。本程式只提示，不代為修改信任設定。
 - Vibe 的 `command` 若是字串會依空白切開，因此一律寫成陣列，避免路徑含空白時出錯。
+
+### 2.1 全域位置
+
+以下路徑都在使用者資料夾之下。
+
+| 工具 | Skill | MCP 設定檔 | 同名時使用 |
+|---|---|---|---|
+| Claude Code | `.claude/skills` | `.claude.json` | Skill 用全域、MCP 用專案 |
+| Codex | `.agents/skills` | `.codex/config.toml` | MCP 用專案；Skill 未查到 |
+| Antigravity | `.gemini/config/skills` | `.gemini/config/mcp_config.json` | 未查到 |
+| Vibe | `.agents/skills` | `.vibe/config.toml` | 都用專案 |
+
+- 全域的 Skill 有三個開關，因為 Antigravity 使用自己的資料夾。Codex 與 Vibe 仍共用一個。
+- Codex 另外會讀 `.codex/skills`，Vibe 另外會讀 `.vibe/skills`。本程式不寫入這兩處；有同名 Skill 時在預覽中提醒。
+- 只支援預設位置，不處理 `CLAUDE_CONFIG_DIR`、`CODEX_HOME` 等自訂路徑。
 
 ## 3. 功能
 
@@ -62,6 +77,16 @@
 - 套用前顯示預覽：將新增、更新、移除哪些項目。
 - 庫中的項目更新後，相關專案顯示「待同步」。
 
+### 3.4 全域
+
+- 固定在專案清單最上方，不能移除或改名；勾選、預覽、套用的方式與專案相同。
+- 全域啟用後對所有專案生效，不能只在某個專案關閉。專案矩陣會標示「全域」與同名時使用的版本。
+- 收進現有項目：列出使用者資料夾中尚未管理的 Skill 與 MCP，勾選後加入庫中並接手管理。
+  - 這一步只讀取，不改動原本的檔案。
+  - 同名但內容不同的只能選一個版本；其餘維持原狀，之後要套用時列為衝突。
+  - 連結、已停用、名稱不合規則的項目不處理。`.codex/skills` 與 `.vibe/skills` 只複製進庫。
+  - MCP 中本程式不管理的欄位（例如 `env_vars`、`startup_timeout_sec`）會另外記下，寫入時原樣保留。取消勾選後就不再保留。
+
 ## 4. 套用規則
 
 核心原則：**只動自己寫入的東西**。
@@ -73,6 +98,14 @@
 5. 設定檔無法解析時停止處理該檔，不重寫。
 6. 先寫暫存檔再取代；覆蓋既有設定檔前先備份到程式資料夾。
 7. 取消啟用時，只移除自己寫入的項目。
+
+全域另有以下規則，因為工具可能同時在改寫同一個檔案，`~/.claude.json` 還存有 Claude Code 自己的狀態：
+
+- 寫入前重新讀檔並核對，取代前再確認內容沒變；期間被改過就重試，或停止並回報。
+- `mcpServers` 以外的 JSON 內容保留原文，不重新序列化。
+- 寫入 `~/.claude.json` 半秒後再檢查一次；若被蓋掉，提示關閉 Claude Code 後重新套用。這能降低風險，但無法完全排除兩邊同時寫入。
+- 只備份被取代的項目，不複製整個設定檔。
+- 不刪除設定檔與上層資料夾，即使內容已清空。
 
 ## 5. 金鑰與 Git
 
@@ -98,10 +131,10 @@ backups/
 |---|---|
 | `skills` | 名稱、描述、內容雜湊、時間 |
 | `mcps` | 名稱、類型、command、args、env、cwd、url、headers、附檔雜湊 |
-| `projects` | 名稱、路徑、是否寫入 Git exclude |
+| `projects` | 名稱、路徑、是否寫入 Git exclude、是否為全域 |
 | `project_tools` | 專案使用的工具 |
-| `project_skills` | 專案 × Skill × 群組（`claude` / `agents`） |
-| `project_mcps` | 專案 × MCP × 工具 |
+| `project_skills` | 專案 × Skill × 群組（`claude` / `agents`，全域另有 `antigravity`） |
+| `project_mcps` | 專案 × MCP × 工具，以及要保留的其他欄位 |
 | `deployments` | 已寫入的項目、位置、雜湊、時間 |
 
 ## 7. 程式架構
@@ -133,7 +166,7 @@ v1 不做程式碼簽章。Windows 會出現 SmartScreen 警告，macOS 首次�
 
 ## 9. v1 不包含
 
-多人共用、雲端同步、自動更新、記住 Skill 來源並檢查更新、私有儲存庫、舊版本還原、執行或測試 MCP、使用者層級（全域）的啟用。
+多人共用、雲端同步、自動更新、記住 Skill 來源並檢查更新、私有儲存庫、舊版本還原、執行或測試 MCP。
 
 ## 10. 查證狀態
 
@@ -150,6 +183,7 @@ v1 不做程式碼簽章。Windows 會出現 SmartScreen 警告，macOS 首次�
 - 遠端（HTTP、SSE）MCP 只驗證過寫入格式，未實際連線。
 - macOS 版本尚未執行過。
 - 從網址加入：Windows 上以 `anthropics/skills` 實測列出、子資料夾與匯入皆正常，匯入的檔案與 Git 原始內容一致。GitLab、Gitea **尚未實際連線**。
+- 全域：在假的使用者資料夾中操作過完整流程。Claude Code 由 `mcp list` 讀到並成功連線；Codex、Antigravity 的 `mcp list` 有列出。Vibe 只查過原始碼；各工具讀取全域 Skill **尚未實測**。
 
 參考：
 [Claude Code Skills](https://code.claude.com/docs/en/skills)、

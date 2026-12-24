@@ -56,6 +56,9 @@ commands! {
     set_mcp(project_id: i64, choice: McpChoice, enabled: bool) -> () =
         |app| app.set_mcp(project_id, choice, enabled);
 
+    scan_global() -> Vec<GlobalItem> = |app| app.scan_global();
+    collect_global(keys: Vec<String>) -> Vec<ImportOutcome> = |app| app.collect_global(&keys);
+
     plan_project(id: i64) -> Plan = |app| app.plan(id);
     apply_project(id: i64, options: ApplyOptions) -> ApplyReport = |app| app.apply(id, &options);
     uninstall_project(id: i64, options: ApplyOptions) -> ApplyReport =
@@ -66,7 +69,8 @@ fn main() {
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|tauri| {
-            let app = App::default_dir().and_then(|dir| App::open(&dir))?;
+            let app = App::default_dir()
+                .and_then(|dir| App::open(&dir, App::default_home().as_deref()))?;
             tauri.manage(app);
             Ok(())
         })

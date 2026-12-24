@@ -46,7 +46,7 @@ function App() {
   }, [message]);
 
   const pages: { id: Page; label: string; count?: number }[] = [
-    { id: "projects", label: "專案", count: data?.projects.length },
+    { id: "projects", label: "專案", count: data?.projects.filter((project) => !project.global).length },
     { id: "skills", label: "Skill 庫", count: data?.skills.length },
     { id: "mcps", label: "MCP 庫", count: data?.mcps.length },
   ];
