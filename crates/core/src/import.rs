@@ -170,7 +170,7 @@ pub(crate) fn parse_server(name: &str, map: &Map<String, Value>) -> Result<McpIn
         Value::String(text) => text.clone(),
         other => other.to_string(),
     };
-    let get = |key: &str| map.get(key).map(&text).unwrap_or_default();
+    let get = |key: &str| map.get(key).map(text).unwrap_or_default();
     let list = |key: &str| -> Vec<String> {
         map.get(key)
             .and_then(Value::as_array)
