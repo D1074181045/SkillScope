@@ -1,13 +1,14 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState } from "react";
-import { api, type ImportOutcome, type Skill, type SkillFile } from "./api";
+import { api, type GlobalItem, type ImportOutcome, type Skill, type SkillFile } from "./api";
+import { Detected } from "./GlobalImport";
 import { RepoImport } from "./RepoImport";
 import { type Actions, Confirm, formatDate, formatSize, Modal, UsedBy, useFileDrop } from "./ui";
 
 const count = (list: ImportOutcome[], status: ImportOutcome["status"]) =>
   list.filter((item) => item.status === status).length;
 
-export function Skills({ skills, run, busy }: { skills: Skill[] } & Actions) {
+export function Skills({ skills, found, run, busy }: { skills: Skill[]; found: GlobalItem[] } & Actions) {
   const [selectedId, setSelectedId] = useState<number>();
   const [query, setQuery] = useState("");
   const [deleting, setDeleting] = useState(false);
@@ -71,6 +72,7 @@ export function Skills({ skills, run, busy }: { skills: Skill[] } & Actions) {
           </div>
           <input type="search" aria-label="搜尋 Skill" placeholder="搜尋" value={query} onChange={(event) => setQuery(event.target.value)} />
         </header>
+        <Detected found={found} kind="skill" run={run} busy={busy} />
         <ul>
           {visible.map((skill) => (
             <li key={skill.id}>

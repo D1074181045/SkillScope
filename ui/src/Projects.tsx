@@ -1,10 +1,10 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState } from "react";
-import { api, type ApplyReport, type Mcp, type Plan, type PlanItem, type Project, type Resolution, type Skill, type SkillGroup, skillGroup, TOOLS, type Tool, toolLabel } from "./api";
-import { GlobalImport } from "./GlobalImport";
+import { api, type ApplyReport, type GlobalItem, type Mcp, type Plan, type PlanItem, type Project, type Resolution, type Skill, type SkillGroup, skillGroup, TOOLS, type Tool, toolLabel } from "./api";
+import { Detected, GlobalImport } from "./GlobalImport";
 import { type Actions, Modal } from "./ui";
 
-type Props = { skills: Skill[]; mcps: Mcp[]; projects: Project[] } & Actions;
+type Props = { skills: Skill[]; mcps: Mcp[]; projects: Project[]; found: GlobalItem[] } & Actions;
 
 const pendingCount = (plan: Plan) => plan.items.filter((item) => item.action !== "unchanged").length;
 
@@ -14,7 +14,7 @@ const describe = (report: ApplyReport) => {
   throw `${summary}，失敗 ${report.errors.length} 項\n${report.errors.map((error) => `${error.target}：${error.message}`).join("\n")}`;
 };
 
-export function Projects({ skills, mcps, projects, run, busy }: Props) {
+export function Projects({ skills, mcps, projects, found, run, busy }: Props) {
   const [selectedId, setSelectedId] = useState<number>();
   const [plans, setPlans] = useState<Record<number, Plan | string>>({});
   const [dialog, setDialog] = useState<"apply" | "remove" | "collect">();
@@ -48,6 +48,7 @@ export function Projects({ skills, mcps, projects, run, busy }: Props) {
             加入專案資料夾
           </button>
         </header>
+        <Detected found={found} run={run} busy={busy} />
         <ul>
           {projects.map((project) => {
             const state = plans[project.id];
@@ -142,7 +143,7 @@ function Settings({ project, run, busy, onRemove, onCollect }: { project: Projec
           <>
             <h2>全域</h2>
             <button disabled={busy} onClick={onCollect}>
-              收進現有項目
+              匯入本機項目
             </button>
           </>
         ) : (

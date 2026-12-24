@@ -7,13 +7,15 @@ const KINDS = [
   { id: "mcp", label: "MCP" },
 ] as const;
 
+type Kind = GlobalItem["kind"];
+
 const nameKey = (item: GlobalItem) => `${item.kind}:${item.name.toLowerCase()}`;
 
 /** 只複製又已在庫中的項目，選了也沒有作用。 */
 const selectable = (item: GlobalItem) => item.status !== "invalid" && (item.takeover || item.status !== "same");
 
 function note(item: GlobalItem) {
-  if (item.status === "invalid") return "無法收進";
+  if (item.status === "invalid") return "無法匯入";
   const parts = [];
   if (item.status === "differs") parts.push("會覆蓋庫中版本");
   if (item.status === "same") parts.push("庫中已有");
@@ -21,16 +23,19 @@ function note(item: GlobalItem) {
   return parts.join("，");
 }
 
-/** 列出使用者資料夾中現有的全域項目，選擇要收進庫中並接手管理的。 */
-export function GlobalImport({ run, busy, onClose }: { onClose: () => void } & Actions) {
+/** 列出使用者資料夾中現有的全域項目，選擇要匯入庫中並接手管理的；`kind` 限定只列一種。 */
+export function GlobalImport({ kind, run, busy, onClose }: { kind?: Kind; onClose: () => void } & Actions) {
   const [items, setItems] = useState<GlobalItem[]>();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
 
   useEffect(() => {
-    api.scanGlobal().then(setItems, (error) => setError(String(error)));
-  }, []);
+    api.scanGlobal().then(
+      (items) => setItems(items.filter((item) => !kind || item.kind === kind)),
+      (error) => setError(String(error)),
+    );
+  }, [kind]);
 
   const visible = (items ?? []).filter((item) =>
     `${item.name} ${item.description} ${item.location}`.toLowerCase().includes(query.trim().toLowerCase()),
@@ -64,26 +69,26 @@ export function GlobalImport({ run, busy, onClose }: { onClose: () => void } & A
       const outcomes = await api.collectGlobal([...selected]);
       onClose();
       const failed = outcomes.filter((item) => item.status === "failed");
-      const summary = `已收進 ${outcomes.length - failed.length} 項`;
+      const summary = `已匯入 ${outcomes.length - failed.length} 項`;
       if (failed.length === 0) return summary;
       throw `${summary}，失敗 ${failed.length} 項\n${failed.map((item) => `${item.name}：${item.message}`).join("\n")}`;
     });
 
   return (
     <Modal
-      title="收進現有的全域項目"
+      title="匯入本機的全域項目"
       wide
       onClose={onClose}
       footer={
         <>
           <button onClick={onClose}>取消</button>
           <button className="primary" disabled={busy || selected.size === 0} onClick={() => void collect()}>
-            {selected.size > 0 ? `收進 ${selected.size} 項` : "收進"}
+            {selected.size > 0 ? `匯入 ${selected.size} 項` : "匯入"}
           </button>
         </>
       }
     >
-      <p className="hint">選取的項目會加入庫中，之後由 SkillScope 管理。這一步不會改動原本的檔案；沒選的項目也不會動到。</p>
+      <p className="hint">選取的項目會加入庫中，並在「專案 → 全域」勾選，之後由 SkillScope 管理。匯入不會改動原本的檔案，沒選的項目也不會動到。</p>
       {error && <p className="notice error">{error}</p>}
       {items?.length === 0 && <p className="empty">沒有尚未管理的全域項目。</p>}
       {items && items.length > 0 && (
@@ -120,5 +125,51 @@ export function GlobalImport({ run, busy, onClose }: { onClose: () => void } & A
         );
       })}
     </Modal>
+  );
+}
+
+const DISMISSED = "dismissed-global-items";
+
+function readDismissed(): string[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(DISMISSED) ?? "[]");
+    return Array.isArray(value) ? value : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 本機有庫中還沒有的全域項目時提示匯入。關閉後不再提示同一批，直到出現新的項目。 */
+export function Detected({ found, kind, run, busy }: { found: GlobalItem[]; kind?: Kind } & Actions) {
+  const [opened, setOpened] = useState(false);
+  const [dismissed, setDismissed] = useState(readDismissed);
+  const fresh = found.filter((item) => item.status === "new" && (!kind || item.kind === kind));
+  const names = new Set(fresh.map(nameKey));
+  const counts = KINDS.map(({ id, label }) => {
+    const total = new Set(fresh.filter((item) => item.kind === id).map(nameKey)).size;
+    return total > 0 ? `${total} 個 ${label}` : "";
+  }).filter(Boolean);
+
+  const dismiss = () => {
+    const next = [...new Set([...readDismissed(), ...names])];
+    localStorage.setItem(DISMISSED, JSON.stringify(next));
+    setDismissed(next);
+  };
+
+  return (
+    <>
+      {[...names].some((name) => !dismissed.includes(name)) && (
+        <div className="detected" role="status">
+          <p>本機已有 {counts.join("、")} 尚未加入。</p>
+          <div className="row">
+            <button className="primary" disabled={busy} onClick={() => setOpened(true)}>
+              選擇匯入
+            </button>
+            <button onClick={dismiss}>不再提示</button>
+          </div>
+        </div>
+      )}
+      {opened && <GlobalImport kind={kind} run={run} busy={busy} onClose={() => setOpened(false)} />}
+    </>
   );
 }

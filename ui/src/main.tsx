@@ -1,6 +1,6 @@
 import { StrictMode, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { api, type Mcp, type Project, type Skill } from "./api";
+import { api, type GlobalItem, type Mcp, type Project, type Skill } from "./api";
 import { Mcps } from "./Mcps";
 import { Projects } from "./Projects";
 import { Skills } from "./Skills";
@@ -12,6 +12,7 @@ type Page = "projects" | "skills" | "mcps";
 function App() {
   const [page, setPage] = useState<Page>("projects");
   const [data, setData] = useState<{ skills: Skill[]; mcps: Mcp[]; projects: Project[] }>();
+  const [found, setFound] = useState<GlobalItem[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; error: boolean }>();
 
@@ -39,6 +40,20 @@ function App() {
   );
 
   useEffect(() => void run(async () => {}), [run]);
+
+  // 偵測本機的全域項目；切回視窗時重查，才能發現剛安裝的。失敗原因會在匯入視窗中顯示。
+  useEffect(() => {
+    if (!data) return;
+    let current = true;
+    const detect = () => void api.scanGlobal().then((items) => current && setFound(items), () => {});
+    detect();
+    window.addEventListener("focus", detect);
+    return () => {
+      current = false;
+      window.removeEventListener("focus", detect);
+    };
+  }, [data]);
+
   useEffect(() => {
     if (!message || message.error) return;
     const timer = setTimeout(() => setMessage(undefined), 5000);
@@ -50,7 +65,7 @@ function App() {
     { id: "skills", label: "Skill 庫", count: data?.skills.length },
     { id: "mcps", label: "MCP 庫", count: data?.mcps.length },
   ];
-  const actions = { run, busy };
+  const actions = { run, busy, found };
 
   return (
     <>

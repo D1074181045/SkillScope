@@ -1,6 +1,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { useState } from "react";
-import { api, type KeyValue, type Mcp, type McpInput, type Transport } from "./api";
+import { api, type GlobalItem, type KeyValue, type Mcp, type McpInput, type Transport } from "./api";
+import { Detected } from "./GlobalImport";
 import { type Actions, Confirm, Modal, UsedBy } from "./ui";
 
 const EMPTY: McpInput = {
@@ -14,7 +15,7 @@ const EMPTY: McpInput = {
   headers: [],
 };
 
-export function Mcps({ mcps, run, busy }: { mcps: Mcp[] } & Actions) {
+export function Mcps({ mcps, found, run, busy }: { mcps: Mcp[]; found: GlobalItem[] } & Actions) {
   const [selected, setSelected] = useState<number | "new">();
   const [pasting, setPasting] = useState(false);
   const [draft, setDraft] = useState<McpInput>(EMPTY);
@@ -40,6 +41,7 @@ export function Mcps({ mcps, run, busy }: { mcps: Mcp[] } & Actions) {
             <button onClick={() => setPasting(true)}>貼上 JSON</button>
           </div>
         </header>
+        <Detected found={found} kind="mcp" run={run} busy={busy} />
         <ul>
           {mcps.map((mcp) => (
             <li key={mcp.id}>
