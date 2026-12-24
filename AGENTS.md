@@ -35,10 +35,11 @@
 **介面**
 - `ui/src/api.ts` 的型別是手抄的。Rust 改了欄位名稱，TypeScript 檢查仍會通過，執行時才變成 `undefined`。
 - 全域掃描在每次切回視窗時都會執行，而且會吞掉錯誤。它必須只讀取、不連網、夠快；壞掉時畫面只是不再提示，不會報錯。
-- 「不再提示」存在 WebView 的 localStorage，不在 `SKILLSCOPE_DATA_DIR`。在 Windows 測試介面時，要另外設 `WEBVIEW2_USER_DATA_FOLDER`，否則會和正式版共用。
+- 「不再提示」與主題存在 WebView 的 localStorage，不在 `SKILLSCOPE_DATA_DIR`。在 Windows 測試介面時，要另外設 `WEBVIEW2_USER_DATA_FOLDER`，否則會和正式版共用。localStorage 會延遲寫入磁碟，測試時強制結束程式會遺失剛存的值，要正常關閉視窗。
 
 ## 編譯與打包
 
+- 程式圖示以 `src-tauri/icons/icon.svg` 為準，其餘圖檔由 `tauri icon` 產生；只改 SVG 不會換掉執行檔的圖示。左上角的標誌另外畫在 `ui/src/icons.tsx`，要一起改。
 - 正式版一定要用 `npm run tauri -- build`。單獨執行 `cargo build --release` 也會成功，但產出的程式會去連開發伺服器，開啟後沒有畫面。
 - 重新編譯後第一次打包 NSIS，常出現 `os error 1224`。原因未查明，單獨重跑一兩次 `npm run tauri -- bundle --bundles nsis` 就會成功，不需要改程式。
 - `ureq` 刻意關閉預設功能，改用作業系統的 TLS 與憑證。換回內建憑證，在會替換憑證的公司網路就連不上，但在一般網路測不出來。

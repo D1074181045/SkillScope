@@ -2,7 +2,14 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useState } from "react";
 import { api, type GlobalItem, type KeyValue, type Mcp, type McpInput, type Transport } from "./api";
 import { Detected } from "./GlobalImport";
+import { Icon, Tile } from "./icons";
 import { type Actions, Confirm, Modal, UsedBy } from "./ui";
+
+const TRANSPORTS: { id: Transport; label: string; note?: string }[] = [
+  { id: "stdio", label: "stdio（本機程式）" },
+  { id: "http", label: "HTTP（遠端）" },
+  { id: "sse", label: "SSE（遠端）", note: "，僅 Claude Code 支援" },
+];
 
 const EMPTY: McpInput = {
   name: "",
@@ -36,20 +43,25 @@ export function Mcps({ mcps, found, run, busy }: { mcps: Mcp[]; found: GlobalIte
           <h2>MCP 庫</h2>
           <div className="row">
             <button className="primary" onClick={() => create(EMPTY)}>
+              <Icon name="plus" />
               新增
             </button>
-            <button onClick={() => setPasting(true)}>貼上 JSON</button>
+            <button onClick={() => setPasting(true)}>
+              <Icon name="file" />
+              貼上 JSON
+            </button>
           </div>
         </header>
         <Detected found={found} kind="mcp" run={run} busy={busy} />
         <ul>
           {mcps.map((mcp) => (
             <li key={mcp.id}>
-              <button aria-current={(!creating && mcp === current) || undefined} onClick={() => setSelected(mcp.id)}>
-                <strong>{mcp.name}</strong>
-                <small>
-                  {mcp.transport} · {mcp.url || [mcp.command, ...mcp.args].join(" ")}
-                </small>
+              <button title={mcp.url || [mcp.command, ...mcp.args].join(" ")} aria-current={(!creating && mcp === current) || undefined} onClick={() => setSelected(mcp.id)}>
+                <Tile kind="mcp" />
+                <span className="label">
+                  <strong>{mcp.name}</strong>
+                  <small>{TRANSPORTS.find((item) => item.id === mcp.transport)?.label}</small>
+                </span>
               </button>
             </li>
           ))}
@@ -142,8 +154,8 @@ function Editor(props: { initial: McpInput; mcp?: Mcp; onSaved: (id: number) => 
     if (path && mcp) await run(() => api.setMcpAsset(mcp.id, path).then(() => "附檔已更新"));
   };
 
-  const text = (label: string, key: "name" | "command" | "cwd" | "url", placeholder = "") => (
-    <label>
+  const text = (label: string, key: "name" | "command" | "cwd", placeholder = "") => (
+    <label className={key === "name" ? "half" : undefined}>
       {label}
       <input value={input[key]} placeholder={placeholder} spellCheck={false} onChange={(event) => set({ [key]: event.target.value })} />
     </label>
@@ -156,28 +168,41 @@ function Editor(props: { initial: McpInput; mcp?: Mcp; onSaved: (id: number) => 
         void save();
       }}
     >
-      <header>
-        <h2>{mcp ? mcp.name : "新增 MCP"}</h2>
+      <header className="heading">
+        <Tile kind="mcp" large />
+        <h2 className="label">{mcp ? mcp.name : "新增 MCP"}</h2>
         <div className="row">
           {mcp && (
-            <button type="button" className="danger" onClick={() => setDeleting(true)}>
+            <button type="button" className="danger quiet" onClick={() => setDeleting(true)}>
+              <Icon name="trash" />
               刪除
             </button>
           )}
           <button className="primary" disabled={busy}>
+            <Icon name="check" />
             儲存
           </button>
         </div>
       </header>
       <div className="fields">
+        <h3 className="section">
+          <Icon name="sliders" />
+          基本設定
+        </h3>
         {text("名稱", "name", "英數字、-、_")}
-        <label>
+        <label className="half">
           類型
-          <select value={input.transport} onChange={(event) => set({ transport: event.target.value as Transport })}>
-            <option value="stdio">stdio（本機程式）</option>
-            <option value="http">HTTP（遠端）</option>
-            <option value="sse">SSE（遠端，僅 Claude Code 支援）</option>
-          </select>
+          <span className="select">
+            <select value={input.transport} onChange={(event) => set({ transport: event.target.value as Transport })}>
+              {TRANSPORTS.map(({ id, label, note }) => (
+                <option key={id} value={id}>
+                  {label}
+                  {note}
+                </option>
+              ))}
+            </select>
+            <Icon name="chevron" />
+          </span>
         </label>
         {input.transport === "stdio" ? (
           <>
@@ -188,42 +213,53 @@ function Editor(props: { initial: McpInput; mcp?: Mcp; onSaved: (id: number) => 
             </label>
             {text("工作目錄（選填，Claude Code 不支援）", "cwd")}
             <Pairs label="環境變數" list={input.env} onChange={(env) => set({ env })} />
-            <fieldset>
-              <legend>附檔</legend>
-              {mcp ? (
-                <>
-                  <p>
-                    {mcp.asset_files.length > 0 ? (
-                      <>
-                        已上傳：{mcp.asset_files.map((file) => file.path).join("、")}。以 <code>{"{{MCP_DIR}}"}</code> 代表附檔資料夾，例如{" "}
-                        <code>{`{{MCP_DIR}}/${mcp.asset_files.find((file) => !file.path.endsWith("/"))?.path ?? "server.js"}`}</code>。
-                      </>
-                    ) : (
-                      "若 MCP 是自己寫的程式，可以上傳到 SkillScope 保管。"
-                    )}
-                  </p>
-                  <div className="row">
-                    <button type="button" disabled={busy} onClick={() => void upload(true)}>
-                      上傳資料夾
-                    </button>
-                    <button type="button" disabled={busy} onClick={() => void upload(false)}>
-                      上傳檔案或 .zip
-                    </button>
-                    {mcp.asset_hash && (
-                      <button type="button" disabled={busy} onClick={() => void run(() => api.clearMcpAsset(mcp.id))}>
-                        移除附檔
+            <section className="card" aria-label="附檔">
+              <div className="card-head">
+                <Icon name="upload" />
+                附檔
+              </div>
+              <div className="card-body">
+                {mcp ? (
+                  <>
+                    <p>
+                      {mcp.asset_files.length > 0 ? (
+                        <>
+                          已上傳：{mcp.asset_files.map((file) => file.path).join("、")}。以 <code>{"{{MCP_DIR}}"}</code> 代表附檔資料夾，例如{" "}
+                          <code>{`{{MCP_DIR}}/${mcp.asset_files.find((file) => !file.path.endsWith("/"))?.path ?? "server.js"}`}</code>。
+                        </>
+                      ) : (
+                        "若 MCP 是自己寫的程式，可以上傳到 SkillScope 保管。"
+                      )}
+                    </p>
+                    <div className="row">
+                      <button type="button" disabled={busy} onClick={() => void upload(true)}>
+                        上傳資料夾
                       </button>
-                    )}
-                  </div>
-                </>
-              ) : (
-                <p>儲存後即可上傳附檔。</p>
-              )}
-            </fieldset>
+                      <button type="button" disabled={busy} onClick={() => void upload(false)}>
+                        上傳檔案或 .zip
+                      </button>
+                      {mcp.asset_hash && (
+                        <button type="button" disabled={busy} onClick={() => void run(() => api.clearMcpAsset(mcp.id))}>
+                          移除附檔
+                        </button>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <p>儲存後即可上傳附檔。</p>
+                )}
+              </div>
+            </section>
           </>
         ) : (
           <>
-            {text("URL", "url", "https://")}
+            <label>
+              URL
+              <span className="with-icon">
+                <Icon name="link" />
+                <input value={input.url} placeholder="https://" spellCheck={false} onChange={(event) => set({ url: event.target.value })} />
+              </span>
+            </label>
             <Pairs label="標頭" list={input.headers} onChange={(headers) => set({ headers })} />
           </>
         )}
@@ -245,35 +281,87 @@ function Editor(props: { initial: McpInput; mcp?: Mcp; onSaved: (id: number) => 
 
 function Pairs(props: { label: string; list: KeyValue[]; onChange: (list: KeyValue[]) => void }) {
   const { label, list, onChange } = props;
+  const [shown, setShown] = useState<number>();
   const update = (index: number, patch: Partial<KeyValue>) =>
     onChange(list.map((pair, i) => (i === index ? { ...pair, ...patch } : pair)));
   return (
-    <fieldset>
-      <legend>{label}</legend>
-      {list.map((pair, index) => (
-        <div className="pair" key={index}>
-          <input aria-label={`${label}名稱`} placeholder="名稱" value={pair.key} spellCheck={false} onChange={(event) => update(index, { key: event.target.value })} />
-          <input
-            aria-label={`${label}值`}
-            placeholder="值"
-            type={pair.secret ? "password" : "text"}
-            autoComplete="off"
-            spellCheck={false}
-            value={pair.value}
-            onChange={(event) => update(index, { value: event.target.value })}
-          />
-          <label className="check">
-            <input type="checkbox" checked={pair.secret} onChange={(event) => update(index, { secret: event.target.checked })} />
-            機密
-          </label>
-          <button type="button" aria-label={`移除${label}`} onClick={() => onChange(list.filter((_, i) => i !== index))}>
-            ✕
-          </button>
-        </div>
-      ))}
-      <button type="button" onClick={() => onChange([...list, { key: "", value: "", secret: false }])}>
-        新增{label}
-      </button>
-    </fieldset>
+    <section className="card" aria-label={label}>
+      <div className="card-head">
+        <Icon name="braces" />
+        {label}
+        <button type="button" onClick={() => onChange([...list, { key: "", value: "", secret: false }])}>
+          <Icon name="plus" />
+          新增{label}
+        </button>
+      </div>
+      {list.length > 0 && (
+        <table className="pairs">
+          <thead>
+            <tr>
+              <th scope="col">名稱</th>
+              <th scope="col">值</th>
+              <th scope="col">機密</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {list.map((pair, index) => (
+              <tr key={index}>
+                <td>
+                  <input aria-label={`${label}名稱`} value={pair.key} spellCheck={false} onChange={(event) => update(index, { key: event.target.value })} />
+                </td>
+                <td>
+                  <div className={pair.secret ? "secret" : undefined}>
+                    <input
+                      aria-label={`${label}值`}
+                      type={pair.secret && shown !== index ? "password" : "text"}
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={pair.value}
+                      onChange={(event) => update(index, { value: event.target.value })}
+                    />
+                    {pair.secret && (
+                      <button
+                        type="button"
+                        className="quiet square"
+                        aria-label="顯示內容"
+                        aria-pressed={shown === index}
+                        onClick={() => setShown(shown === index ? undefined : index)}
+                      >
+                        <Icon name={shown === index ? "eye" : "eye-off"} />
+                      </button>
+                    )}
+                  </div>
+                </td>
+                <td>
+                  <input
+                    type="checkbox"
+                    aria-label="機密"
+                    checked={pair.secret}
+                    onChange={(event) => {
+                      setShown(undefined);
+                      update(index, { secret: event.target.checked });
+                    }}
+                  />
+                </td>
+                <td>
+                  <button
+                    type="button"
+                    className="quiet square"
+                    aria-label={`移除${label}`}
+                    onClick={() => {
+                      setShown(undefined);
+                      onChange(list.filter((_, i) => i !== index));
+                    }}
+                  >
+                    <Icon name="close" />
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
   );
 }

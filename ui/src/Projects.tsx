@@ -2,6 +2,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState } from "react";
 import { api, type ApplyReport, type GlobalItem, type Mcp, type Plan, type PlanItem, type Project, type Resolution, type Skill, type SkillGroup, skillGroup, TOOLS, type Tool, toolLabel } from "./api";
 import { Detected, GlobalImport } from "./GlobalImport";
+import { Icon, Info, Tile } from "./icons";
 import { type Actions, Modal } from "./ui";
 
 type Props = { skills: Skill[]; mcps: Mcp[]; projects: Project[]; found: GlobalItem[] } & Actions;
@@ -44,7 +45,8 @@ export function Projects({ skills, mcps, projects, found, run, busy }: Props) {
       <section className="list">
         <header>
           <h2>專案</h2>
-          <button className="primary" disabled={busy} onClick={() => void add()}>
+          <button disabled={busy} onClick={() => void add()}>
+            <Icon name="plus" />
             加入專案資料夾
           </button>
         </header>
@@ -54,13 +56,14 @@ export function Projects({ skills, mcps, projects, found, run, busy }: Props) {
             const state = plans[project.id];
             const pending = typeof state === "object" ? pendingCount(state) : 0;
             return (
-              <li key={project.id}>
+              <li key={project.id} className={project.global ? "global" : undefined}>
                 <button aria-current={project === selected || undefined} onClick={() => setSelectedId(project.id)}>
-                  <strong>
-                    {project.name}
-                    {pending > 0 && <span className="badge">{pending} 待套用</span>}
-                  </strong>
-                  <small>{project.global ? "套用到所有專案" : project.path}</small>
+                  <Icon name={project.global ? "globe" : "folder"} />
+                  <span className="label">
+                    <strong>{project.name}</strong>
+                    {project.global ? <small>套用到所有專案</small> : <small className="path">{project.path}</small>}
+                  </span>
+                  {pending > 0 && <span className="badge">{pending} 待套用</span>}
                 </button>
               </li>
             );
@@ -82,13 +85,21 @@ export function Projects({ skills, mcps, projects, found, run, busy }: Props) {
             {typeof plan === "string" && <p className="notice error">{plan}</p>}
             <Matrix project={selected} global={selected.global ? undefined : global} skills={skills} mcps={mcps} run={run} busy={busy} />
             <div className="apply-bar">
-              <span>{typeof plan === "object" ? (pendingCount(plan) > 0 ? `${pendingCount(plan)} 項變更待套用` : "已與勾選的內容一致") : ""}</span>
+              {typeof plan === "object" && pendingCount(plan) > 0 ? (
+                <span className="pending">
+                  <Icon name="clock" />
+                  <b>{pendingCount(plan)}</b> 項變更待套用
+                </span>
+              ) : (
+                <span>{typeof plan === "object" && "已與勾選的內容一致"}</span>
+              )}
               <button
                 className="primary"
                 disabled={busy || typeof plan !== "object" || (pendingCount(plan) === 0 && plan.errors.length === 0)}
                 onClick={() => setDialog("apply")}
               >
                 預覽並套用
+                <Icon name="arrow" />
               </button>
             </div>
           </>
@@ -137,51 +148,62 @@ function Settings({ project, run, busy, onRemove, onCollect }: { project: Projec
   const toggle = (tool: Tool) =>
     update({ tools: project.tools.includes(tool) ? project.tools.filter((id) => id !== tool) : [...project.tools, tool] });
   return (
-    <header className="settings">
-      <div className="row spread">
-        {project.global ? (
-          <>
+    <>
+      <header className="heading">
+        <Tile kind={project.global ? "global" : "project"} large />
+        <div className="label">
+          {project.global ? (
             <h2>全域</h2>
-            <button disabled={busy} onClick={onCollect}>
-              匯入本機項目
-            </button>
-          </>
+          ) : (
+            <label className="title">
+              <input
+                aria-label="專案名稱"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                onBlur={() => {
+                  if (!name.trim()) setName(project.name);
+                  else if (name.trim() !== project.name) void update({ name });
+                }}
+                onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
+              />
+              <Icon name="pencil" />
+            </label>
+          )}
+          <small className="path">{project.path}</small>
+        </div>
+        {project.global ? (
+          <button disabled={busy} onClick={onCollect}>
+            <Icon name="download" />
+            匯入本機項目
+          </button>
         ) : (
-          <>
-            <input
-              className="title"
-              aria-label="專案名稱"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              onBlur={() => {
-                if (!name.trim()) setName(project.name);
-                else if (name.trim() !== project.name) void update({ name });
-              }}
-              onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
-            />
-            <button className="danger" onClick={onRemove}>
-              移除專案
-            </button>
-          </>
+          <button className="danger quiet" onClick={onRemove}>
+            <Icon name="trash" />
+            移除專案
+          </button>
         )}
-      </div>
-      <small className="path">{project.path}</small>
-      <div className="row">
-        <span>使用的工具</span>
-        {TOOLS.map((tool) => (
-          <label className="check" key={tool.id}>
-            <input type="checkbox" disabled={busy} checked={project.tools.includes(tool.id)} onChange={() => void toggle(tool.id)} />
-            {tool.label}
-          </label>
-        ))}
-      </div>
-      {!project.global && (
-        <label className="check">
-          <input type="checkbox" disabled={busy} checked={project.git_exclude} onChange={(event) => void update({ git_exclude: event.target.checked })} />
-          不納入 Git（寫入 .git/info/exclude，下次套用時生效）
-        </label>
-      )}
-    </header>
+      </header>
+      <section className="settings">
+        <h3>使用的工具</h3>
+        <div className="tools">
+          {TOOLS.map((tool) => (
+            <label key={tool.id}>
+              <input type="checkbox" disabled={busy} checked={project.tools.includes(tool.id)} onChange={() => void toggle(tool.id)} />
+              {tool.label}
+            </label>
+          ))}
+        </div>
+        {!project.global && (
+          <div className="row">
+            <label className="check">
+              <input type="checkbox" disabled={busy} checked={project.git_exclude} onChange={(event) => void update({ git_exclude: event.target.checked })} />
+              不納入 Git
+            </label>
+            <Info text="寫入 .git/info/exclude，下次套用時生效" />
+          </div>
+        )}
+      </section>
+    </>
   );
 }
 
@@ -217,7 +239,6 @@ function Matrix({ project, global, skills, mcps, run, busy }: { project: Project
       groups.push({ id: skillGroup(id, project.global), tools: [id], label });
     }
   }
-  const shared = groups.find((group) => group.tools.length > 1);
   const globalSkill = (skill: number, tool: Tool) =>
     global?.tools.includes(tool) && global.skills.some((choice) => choice.skill_id === skill && choice.group === skillGroup(tool, true));
   const globalMcp = (mcp: number, tool: Tool) =>
@@ -226,80 +247,104 @@ function Matrix({ project, global, skills, mcps, run, busy }: { project: Project
 
   return (
     <div className="matrix">
-      <table>
-        <thead>
-          <tr>
-            <th scope="col">Skill</th>
-            {groups.map((group) => (
-              <th scope="col" key={group.id}>
-                {group.label}
+      <div className="card">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">
+                <span>
+                  <Icon name="layers" />
+                  Skill
+                </span>
               </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {skills.map((skill) => (
-            <tr key={skill.id}>
-              <th scope="row" title={skill.description}>
-                {skill.name}
-              </th>
-              {groups.map((group) => {
-                const checked = project.skills.some((choice) => choice.skill_id === skill.id && choice.group === group.id);
-                return (
-                  <td key={group.id}>
-                    <input
-                      type="checkbox"
-                      aria-label={`${skill.name}：${group.label}`}
-                      disabled={busy}
-                      checked={checked}
-                      onChange={() => void run(() => api.setSkill(project.id, { skill_id: skill.id, group: group.id }, !checked))}
-                    />
-                    <GlobalMark kind="skill" tools={group.tools.filter((tool) => globalSkill(skill.id, tool))} />
-                  </td>
-                );
-              })}
+              {groups.map((group) => (
+                <th scope="col" key={group.id}>
+                  {group.label}{" "}
+                  {group.tools.length > 1 && (
+                    <Info text={`${group.tools.map(toolLabel).join("、")} 讀取同一個 .agents/skills 資料夾，因此共用一個開關`} />
+                  )}
+                </th>
+              ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
-      {skills.length === 0 && <p className="empty">Skill 庫是空的。</p>}
-      {shared && <p className="hint">{shared.tools.map(toolLabel).join("、")} 讀取同一個 .agents/skills 資料夾，因此共用一個開關。</p>}
-      <table>
-        <thead>
-          <tr>
-            <th scope="col">MCP</th>
-            {tools.map((tool) => (
-              <th scope="col" key={tool.id}>
-                {tool.label}
-              </th>
+          </thead>
+          <tbody>
+            {skills.map((skill) => (
+              <tr key={skill.id}>
+                <th scope="row" title={skill.description}>
+                  <span>
+                    <Tile kind="skill" />
+                    {skill.name}
+                  </span>
+                </th>
+                {groups.map((group) => {
+                  const checked = project.skills.some((choice) => choice.skill_id === skill.id && choice.group === group.id);
+                  return (
+                    <td key={group.id}>
+                      <input
+                        type="checkbox"
+                        aria-label={`${skill.name}：${group.label}`}
+                        disabled={busy}
+                        checked={checked}
+                        onChange={() => void run(() => api.setSkill(project.id, { skill_id: skill.id, group: group.id }, !checked))}
+                      />
+                      <GlobalMark kind="skill" tools={group.tools.filter((tool) => globalSkill(skill.id, tool))} />
+                    </td>
+                  );
+                })}
+              </tr>
             ))}
-          </tr>
-        </thead>
-        <tbody>
-          {mcps.map((mcp) => (
-            <tr key={mcp.id}>
-              <th scope="row">{mcp.name}</th>
-              {tools.map((tool) => {
-                const checked = project.mcps.some((choice) => choice.mcp_id === mcp.id && choice.tool === tool.id);
-                const unsupported = mcp.transport === "sse" && tool.id !== "claude";
-                return (
-                  <td key={tool.id} title={unsupported ? `${tool.label} 不支援 SSE` : undefined}>
-                    <input
-                      type="checkbox"
-                      aria-label={`${mcp.name}：${tool.label}${unsupported ? "（不支援 SSE）" : ""}`}
-                      disabled={busy || unsupported}
-                      checked={checked}
-                      onChange={() => void run(() => api.setMcp(project.id, { mcp_id: mcp.id, tool: tool.id }, !checked))}
-                    />
-                    <GlobalMark kind="mcp" tools={globalMcp(mcp.id, tool.id) ? [tool.id] : []} />
-                  </td>
-                );
-              })}
+          </tbody>
+        </table>
+        {skills.length === 0 && <p className="empty">Skill 庫是空的。</p>}
+      </div>
+      <div className="card">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">
+                <span>
+                  <Icon name="plug" />
+                  MCP
+                </span>
+              </th>
+              {tools.map((tool) => (
+                <th scope="col" key={tool.id}>
+                  {tool.label}
+                </th>
+              ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
-      {mcps.length === 0 && <p className="empty">MCP 庫是空的。</p>}
+          </thead>
+          <tbody>
+            {mcps.map((mcp) => (
+              <tr key={mcp.id}>
+                <th scope="row">
+                  <span>
+                    <Tile kind="mcp" />
+                    {mcp.name}
+                  </span>
+                </th>
+                {tools.map((tool) => {
+                  const checked = project.mcps.some((choice) => choice.mcp_id === mcp.id && choice.tool === tool.id);
+                  const unsupported = mcp.transport === "sse" && tool.id !== "claude";
+                  return (
+                    <td key={tool.id} title={unsupported ? `${tool.label} 不支援 SSE` : undefined}>
+                      <input
+                        type="checkbox"
+                        aria-label={`${mcp.name}：${tool.label}${unsupported ? "（不支援 SSE）" : ""}`}
+                        disabled={busy || unsupported}
+                        checked={checked}
+                        onChange={() => void run(() => api.setMcp(project.id, { mcp_id: mcp.id, tool: tool.id }, !checked))}
+                      />
+                      <GlobalMark kind="mcp" tools={globalMcp(mcp.id, tool.id) ? [tool.id] : []} />
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {mcps.length === 0 && <p className="empty">MCP 庫是空的。</p>}
+      </div>
       {!project.global && <p className="hint">Codex 與 Vibe 只讀取受信任的專案；Claude Code 第一次使用專案 MCP 時會要求核准。</p>}
     </div>
   );

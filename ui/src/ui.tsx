@@ -83,8 +83,7 @@ export function useFileDrop(onDrop: (paths: string[]) => void) {
   return over;
 }
 
-export const formatDate = (seconds: number) =>
-  new Date(seconds * 1000).toLocaleString("zh-TW", { dateStyle: "medium", timeStyle: "short" });
+export const formatDate = (seconds: number) => new Date(seconds * 1000).toLocaleDateString("zh-TW");
 
 export const formatSize = (bytes: number) =>
   bytes < 1024 ? `${bytes} B` : bytes < 1 << 20 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1 << 20)).toFixed(1)} MB`;

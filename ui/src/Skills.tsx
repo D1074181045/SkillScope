@@ -1,7 +1,8 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api, type GlobalItem, type ImportOutcome, type Skill, type SkillFile } from "./api";
 import { Detected } from "./GlobalImport";
+import { Icon, Tile } from "./icons";
 import { RepoImport } from "./RepoImport";
 import { type Actions, Confirm, formatDate, formatSize, Modal, UsedBy, useFileDrop } from "./ui";
 
@@ -59,26 +60,35 @@ export function Skills({ skills, found, run, busy }: { skills: Skill[]; found: G
       <section className="list">
         <header>
           <h2>Skill 庫</h2>
+          <button className="primary" disabled={busy} onClick={() => void pick(true)}>
+            <Icon name="upload" />
+            上傳資料夾
+          </button>
           <div className="row">
-            <button className="primary" disabled={busy} onClick={() => void pick(true)}>
-              上傳資料夾
-            </button>
             <button disabled={busy} onClick={() => void pick(false)}>
+              <Icon name="file" />
               上傳檔案
             </button>
             <button disabled={busy} onClick={() => setFromUrl(true)}>
+              <Icon name="link" />
               從網址加入
             </button>
           </div>
-          <input type="search" aria-label="搜尋 Skill" placeholder="搜尋" value={query} onChange={(event) => setQuery(event.target.value)} />
+          <div className="with-icon">
+            <Icon name="search" />
+            <input type="search" aria-label="搜尋 Skill" placeholder="搜尋 Skill" value={query} onChange={(event) => setQuery(event.target.value)} />
+          </div>
         </header>
         <Detected found={found} kind="skill" run={run} busy={busy} />
         <ul>
           {visible.map((skill) => (
             <li key={skill.id}>
               <button aria-current={skill === selected || undefined} onClick={() => setSelectedId(skill.id)}>
-                <strong>{skill.name}</strong>
-                <small>{skill.description}</small>
+                <Tile kind="skill" />
+                <span className="label">
+                  <strong>{skill.name}</strong>
+                  <small>{skill.description}</small>
+                </span>
               </button>
             </li>
           ))}
@@ -90,18 +100,27 @@ export function Skills({ skills, found, run, busy }: { skills: Skill[]; found: G
       <section className="detail">
         {selected && (
           <>
-            <header>
-              <div>
+            <header className="heading">
+              <Tile kind="skill" large />
+              <div className="label">
                 <h2>{selected.name}</h2>
-                <p>{selected.description}</p>
-                <small>
-                  更新於 {formatDate(selected.updated_at)} · {selected.used_by.length > 0 ? `使用於 ${selected.used_by.join("、")}` : "尚未使用"}
-                </small>
+                <p title={selected.description}>{selected.description}</p>
               </div>
-              <button className="danger" onClick={() => setDeleting(true)}>
+              <button className="danger quiet" onClick={() => setDeleting(true)}>
+                <Icon name="trash" />
                 刪除
               </button>
             </header>
+            <div className="meta">
+              <span>
+                <Icon name="calendar" />
+                更新於 {formatDate(selected.updated_at)}
+              </span>
+              <span>
+                <Icon name="folder" />
+                {selected.used_by.length > 0 ? `使用於 ${selected.used_by.join("、")}` : "尚未使用"}
+              </span>
+            </div>
             <Files key={selected.content_hash} id={selected.id} />
           </>
         )}
@@ -141,31 +160,80 @@ export function Skills({ skills, found, run, busy }: { skills: Skill[]; found: G
 function Files({ id }: { id: number }) {
   const [files, setFiles] = useState<SkillFile[]>([]);
   const [path, setPath] = useState("SKILL.md");
-  const [text, setText] = useState("");
+  const [content, setContent] = useState<{ text: string; error: boolean }>();
 
   useEffect(() => {
     api.skillFiles(id).then(setFiles, () => setFiles([]));
   }, [id]);
   useEffect(() => {
     let current = true;
-    const show = (value: unknown) => current && setText(String(value));
-    api.readSkillFile(id, path).then(show, show);
+    const show = (error: boolean) => (value: unknown) => current && setContent({ text: String(value), error });
+    api.readSkillFile(id, path).then(show(false), show(true));
     return () => void (current = false);
   }, [id, path]);
 
   return (
-    <div className="files">
-      <ul>
-        {files.map((file) => (
-          <li key={file.path}>
-            <button aria-current={file.path === path || undefined} onClick={() => setPath(file.path)}>
-              <span>{file.path}</span>
-              <small>{formatSize(file.size)}</small>
-            </button>
-          </li>
-        ))}
-      </ul>
-      <pre tabIndex={0}>{text}</pre>
+    <div className="files card">
+      <div>
+        <div className="card-head">
+          <Icon name="folder" />
+          檔案
+        </div>
+        <ul>
+          {files.map((file) => (
+            <li key={file.path}>
+              <button title={file.path} aria-current={file.path === path || undefined} onClick={() => setPath(file.path)}>
+                <Icon name="file" />
+                <span className="label">
+                  <span>{file.path}</span>
+                  <small>{formatSize(file.size)}</small>
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <div>
+        <div className="card-head">
+          <Icon name="file" />
+          <span>{path}</span>
+        </div>
+        {content?.error && <p className="empty">{content.text}</p>}
+        {content && !content.error && <Code text={content.text} markdown={/\.md$/i.test(path)} />}
+      </div>
     </div>
+  );
+}
+
+/** 帶行號的檔案內容；Markdown 另外標示標題與 frontmatter 的欄位名稱。 */
+function Code({ text, markdown }: { text: string; markdown: boolean }) {
+  const lines = useMemo(() => {
+    const list = text.replace(/\r?\n$/, "").split(/\r?\n/);
+    const front = markdown && list[0] === "---" ? list.indexOf("---", 1) : -1;
+    let fenced = false;
+    // 每行保留換行字元，複製出來的內容才會與原檔相同。
+    return list.map((line, index) => {
+      const key = index < front ? /^[\w-]+:/.exec(line)?.[0] : undefined;
+      if (key) {
+        return (
+          <span key={index}>
+            <b>{key}</b>
+            {`${line.slice(key.length)}\n`}
+          </span>
+        );
+      }
+      if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+      const heading = markdown && !fenced && index > front && /^#{1,6}\s/.test(line);
+      return (
+        <span key={index} className={heading ? "heading-line" : undefined}>
+          {`${line}\n`}
+        </span>
+      );
+    });
+  }, [text, markdown]);
+  return (
+    <pre className="code" tabIndex={0}>
+      {lines}
+    </pre>
   );
 }
