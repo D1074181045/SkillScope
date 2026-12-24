@@ -216,11 +216,12 @@ impl App {
             .join(id.to_string())
     }
 
+    pub(crate) fn asset_library(&self) -> PathBuf {
+        self.data_dir.join("library").join("mcp")
+    }
+
     fn asset_root(&self, id: i64) -> PathBuf {
-        self.data_dir
-            .join("library")
-            .join("mcp")
-            .join(id.to_string())
+        self.asset_library().join(id.to_string())
     }
 
     pub(crate) fn skill_dir(&self, id: i64, hash: &str) -> PathBuf {

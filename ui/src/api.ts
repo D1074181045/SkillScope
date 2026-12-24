@@ -149,6 +149,30 @@ export interface ApplyReport {
   errors: FileError[];
 }
 
+export interface BackupInfo {
+  id: string;
+  created_at: number;
+  skills: string[];
+  configs: string[];
+}
+
+export interface BackupItem {
+  key: string;
+  kind: "skill" | "mcp";
+  slot: string;
+  name: string;
+  target: string;
+  status: "missing" | "differs" | "same" | "invalid";
+  secret: boolean;
+  message: string | null;
+}
+
+export interface BackupDetail {
+  items: BackupItem[];
+  tracked_secrets: string[];
+  git_unknown: boolean;
+}
+
 /** 工具讀取哪一組 Skill：專案內三個工具共用，全域的 Antigravity 則分開。 */
 export const skillGroup = (tool: Tool, global: boolean): SkillGroup =>
   tool === "claude" ? "claude" : global && tool === "antigravity" ? "antigravity" : "agents";
@@ -192,6 +216,12 @@ export const api = {
 
   backupsKept: () => invoke<number>("backups_kept"),
   setBackupsKept: (count: number) => invoke<void>("set_backups_kept", { count }),
+
+  backups: (projectId: number) => invoke<BackupInfo[]>("list_backups", { projectId }),
+  backupItems: (projectId: number, backup: string) =>
+    invoke<BackupDetail>("backup_items", { projectId, backup }),
+  restore: (projectId: number, backup: string, keys: string[], allowTrackedSecrets: boolean) =>
+    invoke<ApplyReport>("restore_backup", { projectId, backup, keys, allowTrackedSecrets }),
 
   plan: (id: number) => invoke<Plan>("plan_project", { id }),
   apply: (id: number, options: ApplyOptions) =>

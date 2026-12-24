@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { api, type ApplyReport, type GlobalItem, type Mcp, type Plan, type PlanItem, type Project, type Resolution, type Skill, type SkillGroup, skillGroup, TOOLS, type Tool, toolLabel } from "./api";
 import { Detected, GlobalImport } from "./GlobalImport";
 import { Icon, Info, Tile } from "./icons";
+import { Restore } from "./Restore";
 import { type Actions, Modal } from "./ui";
 
 type Props = { skills: Skill[]; mcps: Mcp[]; projects: Project[]; found: GlobalItem[] } & Actions;
@@ -18,7 +19,7 @@ const describe = (report: ApplyReport) => {
 export function Projects({ skills, mcps, projects, found, run, busy }: Props) {
   const [selectedId, setSelectedId] = useState<number>();
   const [plans, setPlans] = useState<Record<number, Plan | string>>({});
-  const [dialog, setDialog] = useState<"apply" | "remove" | "collect">();
+  const [dialog, setDialog] = useState<"apply" | "remove" | "collect" | "restore">();
   const selected = projects.find((project) => project.id === selectedId) ?? projects[0];
   const global = projects.find((project) => project.global);
 
@@ -81,6 +82,7 @@ export function Projects({ skills, mcps, projects, found, run, busy }: Props) {
               busy={busy}
               onRemove={() => setDialog("remove")}
               onCollect={() => setDialog("collect")}
+              onRestore={() => setDialog("restore")}
             />
             {typeof plan === "string" && <p className="notice error">{plan}</p>}
             <Matrix project={selected} global={selected.global ? undefined : global} skills={skills} mcps={mcps} run={run} busy={busy} />
@@ -106,6 +108,7 @@ export function Projects({ skills, mcps, projects, found, run, busy }: Props) {
         )}
       </section>
       {dialog === "collect" && <GlobalImport run={run} busy={busy} onClose={() => setDialog(undefined)} />}
+      {dialog === "restore" && selected && <Restore project={selected} run={run} busy={busy} onClose={() => setDialog(undefined)} />}
       {dialog === "apply" && selected && typeof plan === "object" && (
         <ApplyDialog
           global={selected.global}
@@ -142,7 +145,7 @@ export function Projects({ skills, mcps, projects, found, run, busy }: Props) {
   );
 }
 
-function Settings({ project, run, busy, onRemove, onCollect }: { project: Project; onRemove: () => void; onCollect: () => void } & Actions) {
+function Settings({ project, run, busy, onRemove, onCollect, onRestore }: { project: Project; onRemove: () => void; onCollect: () => void; onRestore: () => void } & Actions) {
   const [name, setName] = useState(project.name);
   const update = (patch: Partial<Project>) => run(() => api.updateProject({ ...project, ...patch }));
   const toggle = (tool: Tool) =>
@@ -171,6 +174,10 @@ function Settings({ project, run, busy, onRemove, onCollect }: { project: Projec
           )}
           <small className="path">{project.path}</small>
         </div>
+        <button disabled={busy || !project.exists} onClick={onRestore}>
+          <Icon name="undo" />
+          還原
+        </button>
         {project.global ? (
           <button disabled={busy} onClick={onCollect}>
             <Icon name="download" />

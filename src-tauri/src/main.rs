@@ -62,6 +62,17 @@ commands! {
     backups_kept() -> u32 = |app| app.backups_kept();
     set_backups_kept(count: u32) -> () = |app| app.set_backups_kept(count);
 
+    list_backups(project_id: i64) -> Vec<BackupInfo> = |app| app.backups(project_id);
+    backup_items(project_id: i64, backup: String) -> BackupDetail =
+        |app| app.backup_items(project_id, &backup);
+    restore_backup(
+        project_id: i64,
+        backup: String,
+        keys: Vec<String>,
+        allow_tracked_secrets: bool
+    ) -> ApplyReport =
+        |app| app.restore(project_id, &backup, &keys, allow_tracked_secrets);
+
     plan_project(id: i64) -> Plan = |app| app.plan(id);
     apply_project(id: i64, options: ApplyOptions) -> ApplyReport = |app| app.apply(id, &options);
     uninstall_project(id: i64, options: ApplyOptions) -> ApplyReport =

@@ -352,6 +352,185 @@ fn backups_are_pruned_gradually_to_the_chosen_count() {
     assert!(!backups.join("05-old").exists());
 }
 
+fn keys(env: &Env, id: i64, backup: &str) -> Vec<(String, BackupStatus)> {
+    let detail = env.app.backup_items(id, backup).unwrap();
+    detail
+        .items
+        .into_iter()
+        .map(|item| (item.key, item.status))
+        .collect()
+}
+
+#[test]
+fn restores_selected_items_from_backup() {
+    let env = Env::new();
+    let skill = "skill:claude:demo".to_owned();
+    let mine = "mcp:claude:local".to_owned();
+    write(
+        &env.project.join(".claude/skills/demo/SKILL.md"),
+        "使用者自己的",
+    );
+    write(
+        &env.project.join(".mcp.json"),
+        r#"{"other":1,"mcpServers":{"local":{"command":"mine"},"keep":{"command":"k"}}}"#,
+    );
+    let id = env.skill("demo", "v1");
+    let mcp = env.app.save_mcp(None, stdio("local")).unwrap();
+    env.enable_skill(id, SkillGroup::Claude, true);
+    env.enable_mcp(mcp, &[Tool::Claude], true);
+    let options = ApplyOptions {
+        resolutions: [
+            (skill.clone(), Resolution::Overwrite),
+            (mine.clone(), Resolution::Overwrite),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    assert_eq!(env.app.apply(env.id, &options).unwrap().changed, 2);
+
+    let backups = env.app.backups(env.id).unwrap();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(backups[0].skills, ["demo"]);
+    assert_eq!(backups[0].configs, [".mcp.json"]);
+    let backup = &backups[0].id;
+    assert_eq!(
+        keys(&env, env.id, backup),
+        [
+            (skill.clone(), BackupStatus::Differs),
+            (mine.clone(), BackupStatus::Differs),
+            ("mcp:claude:keep".to_owned(), BackupStatus::Same),
+        ]
+    );
+    // 套用後才加入的其他設定不受影響。
+    let text = env
+        .read(".mcp.json")
+        .replace("\"other\": 1", "\"other\": 2");
+    write(&env.project.join(".mcp.json"), &text);
+
+    let chosen = [skill.clone(), mine.clone()];
+    let report = env.app.restore(env.id, backup, &chosen, false).unwrap();
+    assert_eq!((report.changed, report.errors.len()), (2, 0), "{report:?}");
+    assert_eq!(env.read(".claude/skills/demo/SKILL.md"), "使用者自己的");
+    let text = env.read(".mcp.json");
+    assert!(
+        text.contains("mine") && text.contains("\"other\": 2"),
+        "{text}"
+    );
+
+    // 還原前的內容另外備份，原本的備份仍在；之後套用要先經過同意。
+    let after = env.app.backups(env.id).unwrap();
+    assert_eq!(after.len(), 2);
+    assert!(
+        keys(&env, env.id, backup)
+            .iter()
+            .all(|(_, status)| *status == BackupStatus::Same)
+    );
+    assert!(
+        env.actions()
+            .iter()
+            .all(|(_, _, conflict)| *conflict == Some(Conflict::Modified))
+    );
+    let undo = &after.iter().find(|item| item.id != *backup).unwrap().id;
+    env.app.restore(env.id, undo, &chosen, false).unwrap();
+    assert!(
+        env.actions()
+            .iter()
+            .all(|(_, action, _)| *action == Action::Unchanged)
+    );
+}
+
+#[test]
+fn restoring_never_prunes_its_own_source() {
+    let env = Env::new();
+    for name in ["one", "two"] {
+        let id = env.skill(name, "v1");
+        env.enable_skill(id, SkillGroup::Claude, true);
+    }
+    env.apply();
+    for name in ["one", "two"] {
+        env.skill(name, "v2");
+    }
+    env.apply();
+    env.app.set_backups_kept(1).unwrap();
+    let backup = env.app.backups(env.id).unwrap()[0].id.clone();
+    let chosen = ["skill:claude:one".to_owned(), "skill:claude:two".to_owned()];
+    let report = env.app.restore(env.id, &backup, &chosen, false).unwrap();
+    assert_eq!((report.changed, report.errors.len()), (2, 0), "{report:?}");
+    for name in ["one", "two"] {
+        assert!(
+            env.read(&format!(".claude/skills/{name}/SKILL.md"))
+                .contains("v1")
+        );
+    }
+    assert!(env.app.backup_items(env.id, "../1").is_err());
+}
+
+#[test]
+fn restoring_tracked_secrets_needs_consent() {
+    let env = Env::new();
+    env.git(&["init", "-q"]);
+    write(
+        &env.project.join(".mcp.json"),
+        r#"{"mcpServers":{"local":{"command":"mine","env":{"KEY":"example"}}}}"#,
+    );
+    env.git(&["add", ".mcp.json"]);
+    let mut plain = stdio("local");
+    plain.env.clear();
+    let mcp = env.app.save_mcp(None, plain).unwrap();
+    env.enable_mcp(mcp, &[Tool::Claude], true);
+    let key = "mcp:claude:local".to_owned();
+    env.resolve(&key, Resolution::Overwrite);
+    let backup = env.app.backups(env.id).unwrap()[0].id.clone();
+    let detail = env.app.backup_items(env.id, &backup).unwrap();
+    assert_eq!(detail.tracked_secrets, [".mcp.json"]);
+    let chosen = [key];
+    assert!(env.app.restore(env.id, &backup, &chosen, false).is_err());
+    assert!(!env.read(".mcp.json").contains("example"));
+    env.app.restore(env.id, &backup, &chosen, true).unwrap();
+    assert!(env.read(".mcp.json").contains("example"));
+}
+
+#[test]
+fn restores_global_entries_for_every_tool() {
+    let env = Env::new();
+    write(&env.home(".claude.json"), CLAUDE_JSON);
+    write(&env.home(".codex/config.toml"), "model = \"x\" # 註解\n");
+    let global = env.global().id;
+    let mcp = env.app.save_mcp(None, stdio("local")).unwrap();
+    for &tool in Tool::ALL {
+        env.app
+            .set_mcp(global, McpChoice { mcp_id: mcp, tool }, true)
+            .unwrap();
+    }
+    env.apply_global();
+    let before = env.read_home(".codex/config.toml");
+    env.app.delete_mcp(mcp).unwrap();
+    assert_eq!(env.apply_global().changed, 4);
+    assert!(!env.read_home(".codex/config.toml").contains("local"));
+
+    let backup = env.app.backups(global).unwrap()[0].id.clone();
+    let items = keys(&env, global, &backup);
+    assert_eq!(items.len(), 4);
+    assert!(
+        items
+            .iter()
+            .all(|(_, status)| *status == BackupStatus::Missing)
+    );
+    let chosen: Vec<_> = items.into_iter().map(|(key, _)| key).collect();
+    let report = env.app.restore(global, &backup, &chosen, false).unwrap();
+    assert_eq!((report.changed, report.errors.len()), (4, 0), "{report:?}");
+    assert_eq!(env.read_home(".codex/config.toml"), before);
+    let text = env.read_home(".claude.json");
+    assert!(text.contains("\"local\"") && text.contains("0.12345678901234567890"));
+    assert!(
+        keys(&env, global, &backup)
+            .iter()
+            .all(|(_, status)| *status == BackupStatus::Same)
+    );
+    // 已不在庫中的項目還原後就是使用者自己的，不會再被移除。
+    assert!(env.app.plan(global).unwrap().items.is_empty());
+}
+
 #[cfg(windows)]
 fn walk(dir: &Path) -> Vec<PathBuf> {
     fs::read_dir(dir)

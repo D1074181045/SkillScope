@@ -218,6 +218,8 @@ dialog footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12p
 .notice.error { color: var(--danger); }
 .notice.warning { color: var(--warn); }
 .repo-url { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.backup-choice { display: grid; gap: 6px; font-weight: 600; }
+.backup-choice select { width: 100%; font-weight: 400; text-overflow: ellipsis; }
 .pick-list { border-top: 1px solid var(--line); }
 .pick-list li { border-bottom: 1px solid var(--line); }
 .pick-list label { display: grid; grid-template-columns: 20px 1fr; gap: 12px; padding: 11px 4px; }
@@ -243,6 +245,8 @@ dialog footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12p
   .detected .row { flex-wrap: nowrap; }
   .detected button { padding-inline: 9px; }
   .files { grid-template-columns: 140px 1fr; }
+  .heading:has(> .tile:is(.project, .global)) { flex-wrap: wrap; justify-content: end; }
+  .heading:has(> .tile:is(.project, .global)) .label { flex: 1 1 calc(100% - 80px); }
   .matrix th:first-child { width: 30%; padding-left: 10px; }
   .matrix th:first-child > span { gap: 8px; }
   .matrix thead th { font-size: 12px; padding-inline: 2px; }

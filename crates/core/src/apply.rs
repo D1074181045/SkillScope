@@ -11,10 +11,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::config::{self, ConfigFile};
-use crate::files::{self, SKILL_LIMITS};
+use crate::files;
 use crate::model::*;
 use crate::store::{self, App};
 use crate::{IoContext, Result, git, invalid};
+
+mod restore;
+
+pub use restore::{BackupDetail, BackupInfo, BackupItem, BackupStatus};
 
 /// 調低保留次數後分次清理，避免一次大量刪檔被防毒當成勒索軟體。
 const PRUNED_PER_APPLY: usize = 2;
@@ -337,12 +341,7 @@ impl App {
         }
 
         plan.secret_files = secret_files.into_iter().collect();
-        if !plan.secret_files.is_empty() && git::Repo::find(root).is_some() {
-            match git::tracked(root, &plan.secret_files) {
-                Some(tracked) => plan.tracked_secrets = tracked,
-                None => plan.git_unknown = true,
-            }
-        }
+        (plan.tracked_secrets, plan.git_unknown) = check_tracked(root, plan.secret_files.clone());
         Ok(Work { steps, plan })
     }
 
@@ -445,6 +444,19 @@ impl App {
     }
 }
 
+/// 已被 Git 追蹤的檔案，以及是否無法確認。
+fn check_tracked(root: &Path, mut paths: Vec<String>) -> (Vec<String>, bool) {
+    paths.sort();
+    paths.dedup();
+    if paths.is_empty() || git::Repo::find(root).is_none() {
+        return (Vec::new(), false);
+    }
+    match git::tracked(root, &paths) {
+        Some(tracked) => (tracked, false),
+        None => (Vec::new(), true),
+    }
+}
+
 /// 先在旁邊準備好完整內容再換上，避免專案內出現不完整的 Skill。
 fn deploy_skill(
     target: &Path,
@@ -469,7 +481,8 @@ fn deploy_skill(
         .tempdir_in(parent)
         .at(parent)?;
     let new = staging.path().join("new");
-    files::copy_dir(source, &new, SKILL_LIMITS)?;
+    // 庫中的內容匯入時已檢查過大小；從備份還原的可能是使用者自己的大型資料夾。
+    files::copy_dir(source, &new, files::ASSET_LIMITS)?;
     let old = match files::exists(target) {
         true => Some(backup.take(target, relative)?),
         false => None,
@@ -676,6 +689,8 @@ struct Backup {
     root: PathBuf,
     kept: usize,
     current: Option<PathBuf>,
+    /// 正在還原的備份；清理時不可刪掉。
+    source: Option<PathBuf>,
 }
 
 impl Backup {
@@ -684,6 +699,7 @@ impl Backup {
             root,
             kept,
             current: None,
+            source: None,
         }
     }
 
@@ -761,7 +777,8 @@ impl Backup {
         all.sort();
         // 先扣掉即將建立的這一份。
         let excess = (all.len() + 1).saturating_sub(self.kept);
-        for old in all.iter().take(excess.min(PRUNED_PER_APPLY)) {
+        let removable = all.iter().filter(|path| self.source.as_ref() != Some(path));
+        for old in removable.take(excess.min(PRUNED_PER_APPLY)) {
             let _ = files::remove(old);
         }
     }

@@ -11,7 +11,8 @@ mod remote;
 mod store;
 
 pub use apply::{
-    Action, ApplyOptions, ApplyReport, Conflict, FileError, Plan, PlanItem, Resolution,
+    Action, ApplyOptions, ApplyReport, BackupDetail, BackupInfo, BackupItem, BackupStatus,
+    Conflict, FileError, Plan, PlanItem, Resolution,
 };
 pub use global::{GlobalItem, ItemStatus};
 pub use import::{ImportOutcome, ImportStatus, parse_mcp_json};
