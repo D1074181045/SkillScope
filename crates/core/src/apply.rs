@@ -16,7 +16,8 @@ use crate::model::*;
 use crate::store::{self, App};
 use crate::{IoContext, Result, git, invalid};
 
-const BACKUPS_KEPT: usize = 20;
+/// 調低保留次數後分次清理，避免一次大量刪檔被防毒當成勒索軟體。
+const PRUNED_PER_APPLY: usize = 2;
 const WRITE_ATTEMPTS: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -362,7 +363,10 @@ impl App {
             errors: plan.errors,
             ..Default::default()
         };
-        let mut backup = Backup::new(self.backup_dir().join(project.id.to_string()));
+        let mut backup = Backup::new(
+            self.backup_dir().join(project.id.to_string()),
+            store::read_backups_kept(conn)? as usize,
+        );
         let mut config_steps: BTreeMap<Tool, Vec<Step>> = BTreeMap::new();
 
         for step in steps {
@@ -670,13 +674,15 @@ fn delete_record(conn: &Connection, project_id: i64, key: &Key) -> Result<()> {
 /// 每次套用一個資料夾，第一次需要時才建立。
 struct Backup {
     root: PathBuf,
+    kept: usize,
     current: Option<PathBuf>,
 }
 
 impl Backup {
-    fn new(root: PathBuf) -> Self {
+    fn new(root: PathBuf, kept: usize) -> Self {
         Self {
             root,
+            kept,
             current: None,
         }
     }
@@ -753,7 +759,9 @@ impl Backup {
             .map(|entry| entry.path())
             .collect();
         all.sort();
-        for old in all.iter().rev().skip(BACKUPS_KEPT - 1) {
+        // 先扣掉即將建立的這一份。
+        let excess = (all.len() + 1).saturating_sub(self.kept);
+        for old in all.iter().take(excess.min(PRUNED_PER_APPLY)) {
             let _ = files::remove(old);
         }
     }

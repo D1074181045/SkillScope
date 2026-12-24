@@ -329,6 +329,29 @@ fn removed_skill_is_moved_to_backup() {
     assert!(fs::read_to_string(kept).unwrap().contains("v1"));
 }
 
+#[test]
+fn backups_are_pruned_gradually_to_the_chosen_count() {
+    let env = Env::new();
+    assert!(env.app.set_backups_kept(0).is_err());
+    assert!(env.app.set_backups_kept(101).is_err());
+    let backups = env.root.join("data/backups").join(env.id.to_string());
+    for index in 0..6 {
+        write(&backups.join(format!("0{index}-old/file")), "x");
+    }
+    env.app.set_backups_kept(3).unwrap();
+    let skill = env.skill("demo", "v1");
+    let mut counts = Vec::new();
+    for _ in 0..4 {
+        env.enable_skill(skill, SkillGroup::Claude, true);
+        env.apply();
+        env.enable_skill(skill, SkillGroup::Claude, false);
+        env.apply();
+        counts.push(fs::read_dir(&backups).unwrap().count());
+    }
+    assert_eq!(counts, [5, 4, 3, 3]);
+    assert!(!backups.join("05-old").exists());
+}
+
 #[cfg(windows)]
 fn walk(dir: &Path) -> Vec<PathBuf> {
     fs::read_dir(dir)

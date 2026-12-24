@@ -56,7 +56,8 @@ nav button:hover:not([aria-current]) { background: var(--select); }
 nav button[aria-current] { background: var(--nav-select); }
 nav button[aria-current]::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 4px; border-radius: 4px 0 0 4px; background: var(--accent); }
 .count { margin-left: auto; min-width: 26px; padding: 1px 7px; border-radius: 5px; background: var(--count); font-size: 12px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
-.themes { position: relative; z-index: 1; align-self: center; margin-top: auto; display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }
+.open-settings { margin-top: auto; }
+.themes { position: relative; z-index: 1; align-self: center; display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }
 .themes label { display: grid; place-items: center; width: 40px; height: 28px; border-radius: 6px; color: var(--muted); cursor: pointer; }
 .themes label:hover { background: var(--select); }
 .themes label:has(:checked) { background: var(--accent); color: var(--on-accent); }

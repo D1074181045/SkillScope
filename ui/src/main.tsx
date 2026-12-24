@@ -4,6 +4,7 @@ import { api, type GlobalItem, type Mcp, type Project, type Skill } from "./api"
 import { Icon, type IconName } from "./icons";
 import { Mcps } from "./Mcps";
 import { Projects } from "./Projects";
+import { Settings } from "./Settings";
 import { Skills } from "./Skills";
 import "./style.css";
 import { applyTheme, ThemeSwitch } from "./theme";
@@ -15,6 +16,7 @@ function App() {
   const [page, setPage] = useState<Page>("projects");
   const [data, setData] = useState<{ skills: Skill[]; mcps: Mcp[]; projects: Project[] }>();
   const [found, setFound] = useState<GlobalItem[]>([]);
+  const [settings, setSettings] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; error: boolean }>();
 
@@ -83,6 +85,10 @@ function App() {
             <span className="count">{count}</span>
           </button>
         ))}
+        <button className="open-settings" onClick={() => setSettings(true)}>
+          <Icon name="sliders" />
+          <span>設定</span>
+        </button>
         <ThemeSwitch />
       </nav>
       <main>
@@ -90,6 +96,7 @@ function App() {
         {data && page === "skills" && <Skills skills={data.skills} {...actions} />}
         {data && page === "mcps" && <Mcps mcps={data.mcps} {...actions} />}
       </main>
+      {settings && <Settings run={run} busy={busy} onClose={() => setSettings(false)} />}
       {message && <Toast key={message.text} {...message} onClose={() => setMessage(undefined)} />}
     </>
   );

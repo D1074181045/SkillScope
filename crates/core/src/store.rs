@@ -66,7 +66,11 @@ CREATE TABLE deployments (
     applied_at INTEGER NOT NULL,
     PRIMARY KEY (project_id, kind, slot, name)
 );
-PRAGMA user_version = 2;
+CREATE TABLE settings (
+    key TEXT PRIMARY KEY,
+    value INTEGER NOT NULL
+);
+PRAGMA user_version = 3;
 ";
 
 const UPGRADE_1: &str = "
@@ -74,6 +78,19 @@ ALTER TABLE projects ADD COLUMN is_global INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE project_mcps ADD COLUMN extra TEXT;
 PRAGMA user_version = 2;
 ";
+
+const UPGRADE_2: &str = "
+CREATE TABLE settings (
+    key TEXT PRIMARY KEY,
+    value INTEGER NOT NULL
+);
+PRAGMA user_version = 3;
+";
+
+const BACKUPS_KEPT: &str = "backups_kept";
+const DEFAULT_BACKUPS_KEPT: u32 = 20;
+/// 移除 Skill 時備份是唯一的一份，所以至少要留一次。
+const BACKUPS_RANGE: std::ops::RangeInclusive<u32> = 1..=100;
 
 pub struct App {
     data_dir: PathBuf,
@@ -129,8 +146,9 @@ impl App {
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
         match conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? {
             0 => conn.execute_batch(&format!("BEGIN;{SCHEMA}COMMIT;"))?,
-            1 => conn.execute_batch(&format!("BEGIN;{UPGRADE_1}COMMIT;"))?,
-            2 => {}
+            1 => conn.execute_batch(&format!("BEGIN;{UPGRADE_1}{UPGRADE_2}COMMIT;"))?,
+            2 => conn.execute_batch(&format!("BEGIN;{UPGRADE_2}COMMIT;"))?,
+            3 => {}
             _ => return invalid("資料庫由較新版本的 SkillScope 建立，請更新程式"),
         }
         let app = Self {
@@ -172,6 +190,23 @@ impl App {
 
     pub(crate) fn backup_dir(&self) -> PathBuf {
         self.data_dir.join("backups")
+    }
+
+    /// 每個專案保留的備份次數。
+    pub fn backups_kept(&self) -> Result<u32> {
+        read_backups_kept(&self.conn())
+    }
+
+    pub fn set_backups_kept(&self, count: u32) -> Result<()> {
+        if !BACKUPS_RANGE.contains(&count) {
+            return invalid("備份保留次數必須是 1 到 100");
+        }
+        self.conn().execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![BACKUPS_KEPT, count],
+        )?;
+        Ok(())
     }
 
     fn skill_root(&self, id: i64) -> PathBuf {
@@ -937,6 +972,17 @@ pub(crate) fn find_mcp(conn: &Connection, id: i64) -> Result<(McpInput, Option<S
     }
 }
 
+pub(crate) fn read_backups_kept(conn: &Connection) -> Result<u32> {
+    let count = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [BACKUPS_KEPT],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(count.unwrap_or(DEFAULT_BACKUPS_KEPT))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -955,7 +1001,8 @@ mod tests {
         app.conn()
             .execute_batch(
                 "ALTER TABLE projects DROP COLUMN is_global;
-                 ALTER TABLE project_mcps DROP COLUMN extra; PRAGMA user_version = 1;",
+                 ALTER TABLE project_mcps DROP COLUMN extra;
+                 DROP TABLE settings; PRAGMA user_version = 1;",
             )
             .unwrap();
         drop(app);
@@ -969,7 +1016,25 @@ mod tests {
                 .collect();
             assert_eq!(names, [("全域", true), ("project", false)]);
             assert_eq!(projects[0].tools, Tool::ALL);
+            assert_eq!(app.backups_kept().unwrap(), 20);
         }
+    }
+
+    #[test]
+    fn upgrades_second_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = App::open(temp.path(), None).unwrap();
+        app.conn()
+            .execute_batch("DROP TABLE settings; PRAGMA user_version = 2;")
+            .unwrap();
+        drop(app);
+
+        let app = App::open(temp.path(), None).unwrap();
+        assert_eq!(app.backups_kept().unwrap(), 20);
+        app.set_backups_kept(5).unwrap();
+        drop(app);
+        let app = App::open(temp.path(), None).unwrap();
+        assert_eq!(app.backups_kept().unwrap(), 5);
     }
 
     #[test]

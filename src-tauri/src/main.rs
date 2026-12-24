@@ -59,6 +59,9 @@ commands! {
     scan_global() -> Vec<GlobalItem> = |app| app.scan_global();
     collect_global(keys: Vec<String>) -> Vec<ImportOutcome> = |app| app.collect_global(&keys);
 
+    backups_kept() -> u32 = |app| app.backups_kept();
+    set_backups_kept(count: u32) -> () = |app| app.set_backups_kept(count);
+
     plan_project(id: i64) -> Plan = |app| app.plan(id);
     apply_project(id: i64, options: ApplyOptions) -> ApplyReport = |app| app.apply(id, &options);
     uninstall_project(id: i64, options: ApplyOptions) -> ApplyReport =

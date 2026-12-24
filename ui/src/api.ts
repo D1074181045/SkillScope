@@ -190,6 +190,9 @@ export const api = {
   scanGlobal: () => invoke<GlobalItem[]>("scan_global"),
   collectGlobal: (keys: string[]) => invoke<ImportOutcome[]>("collect_global", { keys }),
 
+  backupsKept: () => invoke<number>("backups_kept"),
+  setBackupsKept: (count: number) => invoke<void>("set_backups_kept", { count }),
+
   plan: (id: number) => invoke<Plan>("plan_project", { id }),
   apply: (id: number, options: ApplyOptions) =>
     invoke<ApplyReport>("apply_project", { id, options }),
