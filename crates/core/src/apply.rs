@@ -391,11 +391,9 @@ impl App {
                 Slot::Mcp(tool) => config_steps.entry(*tool).or_default().push(step),
                 Slot::Skill(_) => {
                     let target = root.join(&step.item.target);
-                    let conflict = step.item.conflict.is_some();
                     let result = deploy_skill(
                         &target,
                         step.desired.as_ref(),
-                        conflict,
                         &mut backup,
                         &step.item.target,
                     );
@@ -447,19 +445,18 @@ impl App {
 fn deploy_skill(
     target: &Path,
     desired: Option<&Desired>,
-    conflict: bool,
     backup: &mut Backup,
     relative: &str,
 ) -> Result<()> {
-    if conflict {
-        backup.keep(target, relative)?;
-    }
     let Some(Desired {
         source: Source::Skill(source),
         ..
     }) = desired
     else {
-        return files::remove(target);
+        return match files::exists(target) {
+            true => backup.take(target, relative).map(|_| ()),
+            false => Ok(()),
+        };
     };
     let parent = target.parent().unwrap_or(target);
     fs::create_dir_all(parent).at(parent)?;
@@ -469,19 +466,17 @@ fn deploy_skill(
         .at(parent)?;
     let new = staging.path().join("new");
     files::copy_dir(source, &new, SKILL_LIMITS)?;
-    let old = staging.path().join("old");
-    let replaced = files::exists(target);
-    if replaced {
-        fs::rename(target, &old).at(target)?;
-    }
+    let old = match files::exists(target) {
+        true => Some(backup.take(target, relative)?),
+        false => None,
+    };
     if let Err(error) = fs::rename(&new, target) {
-        if replaced {
-            let _ = fs::rename(&old, target);
+        if let Some(old) = old {
+            let _ = fs::rename(&old, target)
+                .or_else(|_| files::copy_dir(&old, target, files::ASSET_LIMITS));
         }
         return Err(error).at(target);
     }
-    // 若舊的是連結，只移除連結，不可讓暫存資料夾的清理跟進去。
-    let _ = files::remove(&old);
     Ok(())
 }
 
@@ -712,6 +707,30 @@ impl Backup {
     fn write(&mut self, relative: &str, text: &str) -> Result<()> {
         let target = self.target(relative)?;
         fs::write(&target, text).at(&target)
+    }
+
+    /// 把 Skill 整個搬進備份，並回傳新位置。
+    /// 逐檔刪除若中途被打斷，會留下不完整的 Skill，而且無法復原。
+    fn take(&mut self, path: &Path, relative: &str) -> Result<PathBuf> {
+        let target = self.target(relative)?;
+        match fs::rename(path, &target) {
+            Ok(()) => Ok(target),
+            Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {
+                self.keep(path, relative)?;
+                // 備份在別的磁碟時只能刪除；先整個移開，原位置才不會出現半套內容。
+                let parent = path.parent().unwrap_or(path);
+                let aside = tempfile::Builder::new()
+                    .prefix(".skillscope-")
+                    .tempdir_in(parent)
+                    .at(parent)?;
+                let old = aside.path().join("old");
+                fs::rename(path, &old).at(path)?;
+                // 若是連結，只移除連結，不可讓暫存資料夾的清理跟進去。
+                let _ = files::remove(&old);
+                Ok(target)
+            }
+            Err(error) => Err(error).at(path),
+        }
     }
 
     fn keep(&mut self, path: &Path, relative: &str) -> Result<()> {

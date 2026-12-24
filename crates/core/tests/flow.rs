@@ -314,6 +314,71 @@ fn modified_items_need_consent() {
 }
 
 #[test]
+fn removed_skill_is_moved_to_backup() {
+    let env = Env::new();
+    let skill = env.skill("demo", "v1");
+    env.enable_skill(skill, SkillGroup::Claude, true);
+    env.apply();
+    env.enable_skill(skill, SkillGroup::Claude, false);
+    assert_eq!(env.apply().changed, 1);
+    assert!(!env.has(".claude"));
+
+    let backups = env.root.join("data/backups").join(env.id.to_string());
+    let backup = fs::read_dir(backups).unwrap().next().unwrap().unwrap();
+    let kept = backup.path().join(".claude/skills/demo/SKILL.md");
+    assert!(fs::read_to_string(kept).unwrap().contains("v1"));
+}
+
+#[cfg(windows)]
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .flat_map(|path| {
+            if path.is_dir() {
+                walk(&path)
+            } else {
+                vec![path]
+            }
+        })
+        .collect()
+}
+
+/// 檔案被占用時必須整個保留；逐檔刪除會留下半套內容。
+#[cfg(windows)]
+#[test]
+fn locked_skill_is_left_whole() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+
+    let env = Env::new();
+    let skill = env.skill("demo", "v1");
+    env.enable_skill(skill, SkillGroup::Claude, true);
+    env.apply();
+    let dir = env.project.join(".claude/skills/demo");
+    let files = || {
+        let mut names: Vec<_> = walk(&dir);
+        names.sort();
+        names
+    };
+    let before = files();
+    assert!(before.len() > 1);
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(dir.join("SKILL.md"))
+        .unwrap();
+    env.enable_skill(skill, SkillGroup::Claude, false);
+    assert_eq!(env.apply().errors.len(), 1);
+    assert_eq!(files(), before);
+
+    drop(lock);
+    assert_eq!(env.actions()[0].1, Action::Remove);
+    assert!(env.apply().errors.is_empty());
+    assert!(!env.has(".claude"));
+}
+
+#[test]
 fn python_cache_is_not_a_modification() {
     let env = Env::new();
     let skill = env.skill("demo", "v1");
