@@ -1,6 +1,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState } from "react";
 import { api, type ImportOutcome, type Skill, type SkillFile } from "./api";
+import { RepoImport } from "./RepoImport";
 import { type Actions, Confirm, formatDate, formatSize, Modal, UsedBy, useFileDrop } from "./ui";
 
 const count = (list: ImportOutcome[], status: ImportOutcome["status"]) =>
@@ -10,6 +11,7 @@ export function Skills({ skills, run, busy }: { skills: Skill[] } & Actions) {
   const [selectedId, setSelectedId] = useState<number>();
   const [query, setQuery] = useState("");
   const [deleting, setDeleting] = useState(false);
+  const [fromUrl, setFromUrl] = useState(false);
   const [overwrite, setOverwrite] = useState<{ paths: string[]; names: string[] }>();
   const selected = skills.find((skill) => skill.id === selectedId) ?? skills[0];
 
@@ -63,6 +65,9 @@ export function Skills({ skills, run, busy }: { skills: Skill[] } & Actions) {
             <button disabled={busy} onClick={() => void pick(false)}>
               上傳檔案
             </button>
+            <button disabled={busy} onClick={() => setFromUrl(true)}>
+              從網址加入
+            </button>
           </div>
           <input type="search" aria-label="搜尋 Skill" placeholder="搜尋" value={query} onChange={(event) => setQuery(event.target.value)} />
         </header>
@@ -77,7 +82,7 @@ export function Skills({ skills, run, busy }: { skills: Skill[] } & Actions) {
           ))}
         </ul>
         {skills.length === 0 && (
-          <p className="empty">把含有 SKILL.md 的資料夾、.zip 或 SKILL.md 拖進視窗即可上傳。</p>
+          <p className="empty">把含有 SKILL.md 的資料夾、.zip 或 SKILL.md 拖進視窗即可上傳，也可以從 GitHub 網址挑選。</p>
         )}
       </section>
       <section className="detail">
@@ -110,6 +115,7 @@ export function Skills({ skills, run, busy }: { skills: Skill[] } & Actions) {
           <UsedBy projects={selected.used_by} />
         </Confirm>
       )}
+      {fromUrl && <RepoImport run={run} busy={busy} onClose={() => setFromUrl(false)} />}
       {overwrite && (
         <Modal
           title="已有同名的 Skill"

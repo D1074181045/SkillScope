@@ -1,4 +1,4 @@
-import { StrictMode, useCallback, useEffect, useState } from "react";
+import { StrictMode, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api, type Mcp, type Project, type Skill } from "./api";
 import { Mcps } from "./Mcps";
@@ -68,15 +68,22 @@ function App() {
         {data && page === "skills" && <Skills skills={data.skills} {...actions} />}
         {data && page === "mcps" && <Mcps mcps={data.mcps} {...actions} />}
       </main>
-      {message && (
-        <div className={message.error ? "toast error" : "toast"} role={message.error ? "alert" : "status"}>
-          <span>{message.text}</span>
-          <button aria-label="關閉訊息" onClick={() => setMessage(undefined)}>
-            ✕
-          </button>
-        </div>
-      )}
+      {message && <Toast key={message.text} {...message} onClose={() => setMessage(undefined)} />}
     </>
+  );
+}
+
+/** 用 popover 顯示在最上層，才不會被開啟中的對話框蓋住。 */
+function Toast({ text, error, onClose }: { text: string; error: boolean; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => ref.current?.showPopover(), []);
+  return (
+    <div ref={ref} popover="manual" className={error ? "toast error" : "toast"} role={error ? "alert" : "status"}>
+      <span>{text}</span>
+      <button aria-label="關閉訊息" onClick={onClose}>
+        ✕
+      </button>
+    </div>
   );
 }
 

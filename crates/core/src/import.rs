@@ -80,7 +80,11 @@ pub fn find_skills(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) -> Result
 pub fn read_skill_meta(dir: &Path) -> Result<SkillMeta> {
     let path = dir.join("SKILL.md");
     let text = fs::read_to_string(&path).at(&path)?;
-    let meta = parse_frontmatter(&text)?;
+    parse_skill_meta(&text)
+}
+
+pub fn parse_skill_meta(text: &str) -> Result<SkillMeta> {
+    let meta = parse_frontmatter(text)?;
     check_skill_name(&meta.name)?;
     Ok(meta)
 }

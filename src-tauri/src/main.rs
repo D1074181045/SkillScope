@@ -27,6 +27,13 @@ commands! {
     list_skills() -> Vec<Skill> = |app| app.skills();
     import_skills(path: String, overwrite: bool) -> Vec<ImportOutcome> =
         |app| app.import_skills(Path::new(&path), overwrite);
+    scan_repo(url: String) -> RepoScan = |app| app.scan_repo(&url);
+    import_repo(scan_id: u64, paths: Vec<String>) -> Vec<ImportOutcome> =
+        |app| app.import_repo(scan_id, &paths);
+    close_repo() -> () = |app| {
+        app.close_repo();
+        Ok(())
+    };
     skill_files(id: i64) -> Vec<SkillFile> = |app| app.skill_files(id);
     read_skill_file(id: i64, path: String) -> String = |app| app.read_skill_file(id, &path);
     delete_skill(id: i64) -> () = |app| app.delete_skill(id);

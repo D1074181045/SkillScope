@@ -54,7 +54,7 @@ impl Budget {
 }
 
 /// 不屬於內容的檔案：匯入時略過，計算雜湊時也忽略。
-fn is_ignored(name: &str) -> bool {
+pub fn is_ignored(name: &str) -> bool {
     matches!(
         name,
         ".git" | ".DS_Store" | "Thumbs.db" | "__pycache__" | "__MACOSX"
@@ -66,7 +66,7 @@ pub fn hex(bytes: &[u8]) -> String {
 }
 
 pub fn hash_bytes(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
+    hex(&digest(bytes))
 }
 
 fn sorted_entries(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
@@ -130,12 +130,10 @@ pub fn hash_dir(dir: &Path) -> Result<Option<String>> {
     if !meta.is_dir() {
         return Ok(Some("not-a-directory".into()));
     }
-    let mut hasher = Sha256::new();
+    let mut hasher = ContentHasher::default();
     walk(dir, "", &mut |relative, path| {
-        hasher.update((relative.len() as u64).to_le_bytes());
-        hasher.update(relative.as_bytes());
         if fs::symlink_metadata(path).at(path)?.is_symlink() {
-            hasher.update(b"link");
+            hasher.link(&relative);
             return Ok(());
         }
         let mut file = fs::File::open(path).at(path)?;
@@ -148,11 +146,40 @@ pub fn hash_dir(dir: &Path) -> Result<Option<String>> {
             }
             inner.update(&buffer[..read]);
         }
-        hasher.update(b"file");
-        hasher.update(inner.finalize());
+        hasher.file(&relative, &inner.finalize());
         Ok(())
     })?;
-    Ok(Some(hex(&hasher.finalize())))
+    Ok(Some(hasher.finish()))
+}
+
+/// 資料夾內容的雜湊；檔案必須逐層依名稱排序後加入。
+#[derive(Default)]
+pub struct ContentHasher(Sha256);
+
+impl ContentHasher {
+    fn path(&mut self, path: &str) {
+        self.0.update((path.len() as u64).to_le_bytes());
+        self.0.update(path.as_bytes());
+    }
+
+    fn link(&mut self, path: &str) {
+        self.path(path);
+        self.0.update(b"link");
+    }
+
+    pub fn file(&mut self, path: &str, digest: &[u8]) {
+        self.path(path);
+        self.0.update(b"file");
+        self.0.update(digest);
+    }
+
+    pub fn finish(self) -> String {
+        hex(&self.0.finalize())
+    }
+}
+
+pub fn digest(bytes: &[u8]) -> Vec<u8> {
+    Sha256::digest(bytes).to_vec()
 }
 
 /// 複製資料夾。指向資料夾內檔案的連結會複製其內容；其他連結一律拒絕。

@@ -10,6 +10,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::files::{self, ASSET_LIMITS, SKILL_LIMITS};
 use crate::import::{self, ImportOutcome, ImportStatus};
 use crate::model::*;
+use crate::remote::{self, RepoScan, RepoSkill, RepoSkillStatus};
 use crate::{IoContext, Result, git, invalid};
 
 const SCHEMA: &str = "
@@ -67,6 +68,14 @@ PRAGMA user_version = 1;
 pub struct App {
     data_dir: PathBuf,
     conn: Mutex<Connection>,
+    /// 最近一次從網址掃描的結果，等使用者選擇後匯入。
+    scan: Mutex<Option<Scan>>,
+}
+
+struct Scan {
+    id: u64,
+    paths: Vec<String>,
+    archive: remote::Archive,
 }
 
 pub(crate) fn now() -> i64 {
@@ -107,6 +116,7 @@ impl App {
         let app = Self {
             data_dir,
             conn: Mutex::new(conn),
+            scan: Mutex::new(None),
         };
         app.collect_garbage(&app.conn());
         Ok(app)
@@ -252,6 +262,80 @@ impl App {
             .collect();
         self.collect_garbage(&conn);
         Ok(outcomes)
+    }
+
+    /// 取得儲存庫並列出其中的 Skill。內容只留在記憶體，直到下次掃描或 `close_repo`。
+    pub fn scan_repo(&self, input: &str) -> Result<RepoScan> {
+        let source = remote::parse_url(input)?;
+        self.close_repo();
+        let (archive, folder) = source.download()?;
+        self.keep_scan(source.url, archive, &folder)
+    }
+
+    fn keep_scan(
+        &self,
+        url: String,
+        mut archive: remote::Archive,
+        folder: &str,
+    ) -> Result<RepoScan> {
+        let candidates = archive.scan(folder);
+        if candidates.is_empty() {
+            return invalid("這個位置找不到任何 SKILL.md");
+        }
+        let skills = {
+            let conn = self.conn();
+            candidates
+                .iter()
+                .map(|item| describe(&conn, item))
+                .collect::<Result<_>>()?
+        };
+        let time = SystemTime::now().duration_since(UNIX_EPOCH);
+        let id = time.map_or(0, |time| time.as_millis() as u64);
+        let paths = candidates.into_iter().map(|item| item.path).collect();
+        *self.scan_slot() = Some(Scan { id, paths, archive });
+        Ok(RepoScan { id, url, skills })
+    }
+
+    /// 匯入掃描結果中選取的項目；選取即代表同意覆蓋庫中同名的 Skill。
+    pub fn import_repo(&self, scan_id: u64, paths: &[String]) -> Result<Vec<ImportOutcome>> {
+        let mut slot = self.scan_slot();
+        let Some(scan) = slot.as_mut().filter(|scan| scan.id == scan_id) else {
+            return invalid("掃描結果已失效，請重新掃描");
+        };
+        if let Some(unknown) = paths.iter().find(|path| !scan.paths.contains(path)) {
+            return invalid(format!("掃描結果中沒有這個項目：{unknown}"));
+        }
+        let conn = self.conn();
+        let mut outcomes = Vec::new();
+        for path in paths {
+            let result = self.staging().and_then(|staging| {
+                scan.archive.extract(path, staging.path())?;
+                self.import_skill(&conn, staging.path(), true)
+            });
+            outcomes.push(match result {
+                Ok((name, status)) => ImportOutcome {
+                    name,
+                    status,
+                    message: None,
+                },
+                Err(error) => ImportOutcome {
+                    name: path.clone(),
+                    status: ImportStatus::Failed,
+                    message: Some(error.to_string()),
+                },
+            });
+        }
+        self.collect_garbage(&conn);
+        Ok(outcomes)
+    }
+
+    /// 捨棄掃描結果，釋放記憶體。
+    pub fn close_repo(&self) {
+        *self.scan_slot() = None;
+    }
+
+    fn scan_slot(&self) -> MutexGuard<'_, Option<Scan>> {
+        self.scan.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn import_skill(
@@ -612,6 +696,41 @@ impl App {
     }
 }
 
+/// 把掃描到的項目與庫中的內容比對。
+fn describe(conn: &Connection, item: &remote::Candidate) -> Result<RepoSkill> {
+    let path = item.path.clone();
+    let (meta, hash) = match &item.detail {
+        Ok(detail) => detail,
+        Err(message) => {
+            return Ok(RepoSkill {
+                name: path.rsplit('/').next().unwrap_or("").to_owned(),
+                path,
+                description: String::new(),
+                status: RepoSkillStatus::Invalid,
+                message: Some(message.clone()),
+            });
+        }
+    };
+    let old: Option<String> = conn
+        .query_row(
+            "SELECT content_hash FROM skills WHERE name = ?1",
+            [&meta.name],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(RepoSkill {
+        path,
+        name: meta.name.clone(),
+        description: meta.description.clone(),
+        status: match old {
+            None => RepoSkillStatus::New,
+            Some(old) if old == *hash => RepoSkillStatus::Same,
+            Some(_) => RepoSkillStatus::Differs,
+        },
+        message: None,
+    })
+}
+
 /// 移到以雜湊命名的位置；已存在代表內容相同，不需重做。
 fn move_into(from: &Path, to: &Path) -> Result<()> {
     if files::hash_dir(to)?.as_deref() == to.file_name().and_then(|name| name.to_str()) {
@@ -730,5 +849,64 @@ pub(crate) fn find_mcp(conn: &Connection, id: i64) -> Result<(McpInput, Option<S
     match row {
         Some((config, asset)) => Ok((serde_json::from_str(&config)?, asset)),
         None => invalid("找不到 MCP"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote::tests::{archive, skill};
+
+    #[test]
+    fn imports_only_selected_skills_from_repository() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = App::open(temp.path()).unwrap();
+        let scan = |b: &str| {
+            let files = [
+                ("skills/a/SKILL.md", skill("a")),
+                ("skills/b/SKILL.md", skill("b") + b),
+            ];
+            let files = files.each_ref().map(|(path, text)| (*path, text.as_str()));
+            app.keep_scan("url".into(), archive(&files, &[]).unwrap(), "")
+                .unwrap()
+        };
+        let statuses = |scan: &RepoScan| {
+            scan.skills
+                .iter()
+                .map(|skill| skill.status)
+                .collect::<Vec<_>>()
+        };
+
+        let first = scan("1");
+        assert_eq!(
+            statuses(&first),
+            [RepoSkillStatus::New, RepoSkillStatus::New]
+        );
+        assert!(app.import_repo(first.id, &["skills/c".into()]).is_err());
+        let outcomes = app.import_repo(first.id, &["skills/b".into()]).unwrap();
+        assert_eq!(outcomes[0].status, ImportStatus::Added);
+        let names: Vec<_> = app
+            .skills()
+            .unwrap()
+            .into_iter()
+            .map(|skill| skill.name)
+            .collect();
+        assert_eq!(names, ["b"]);
+
+        assert_eq!(
+            statuses(&scan("1")),
+            [RepoSkillStatus::New, RepoSkillStatus::Same]
+        );
+        let changed = scan("2");
+        assert_eq!(
+            statuses(&changed),
+            [RepoSkillStatus::New, RepoSkillStatus::Differs]
+        );
+        let outcomes = app.import_repo(changed.id, &["skills/b".into()]).unwrap();
+        assert_eq!(outcomes[0].status, ImportStatus::Updated);
+
+        app.close_repo();
+        assert!(app.import_repo(changed.id, &["skills/b".into()]).is_err());
+        assert_eq!(fs::read_dir(temp.path().join("tmp")).unwrap().count(), 0);
     }
 }

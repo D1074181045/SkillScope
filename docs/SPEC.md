@@ -39,6 +39,11 @@
 ### 3.1 Skill 庫
 
 - 上傳：資料夾、`.zip`、單一 `SKILL.md`，支援拖放。
+- 從網址加入：貼上儲存庫網址，列出其中所有 Skill，再勾選要加入的項目。
+  - 接受 `owner/repo`、GitHub 網址，以及指向分支或子資料夾的網址；GitLab 與 Gitea 也適用。
+  - 程式以 HTTPS 取得儲存庫的壓縮檔並留在記憶體，只有勾選的 Skill 會寫入硬碟，不需安裝 Git。
+  - 列表會標示庫中已有、會覆蓋、無法使用的項目；同名的只能選一個。
+  - 只支援公開的儲存庫，不處理帳號與權杖。壓縮檔上限 200 MB。
 - 檢查：必須有 `SKILL.md`，且 frontmatter 有 `name` 與 `description`（Codex 兩者皆必填）。
 - 可檢視內容、重新上傳覆蓋、刪除。刪除前列出正在使用的專案。
 
@@ -109,7 +114,7 @@ ui/              React + TypeScript + Vite
 ```
 
 - 每個工具一個轉接模組，新增工具時不影響其他部分。
-- 主要套件：`rusqlite`（內含 SQLite）、`toml_edit`（保留註解）、`serde_json`、`zip`。
+- 主要套件：`rusqlite`（內含 SQLite）、`toml_edit`（保留註解）、`serde_json`、`zip`、`ureq`（使用作業系統的 TLS 與憑證）。
 - 解壓縮防護：拒絕跳出目標資料夾的路徑與符號連結，並限制檔案數與總大小。
 
 ## 8. GitHub Actions
@@ -128,7 +133,7 @@ v1 不做程式碼簽章。Windows 會出現 SmartScreen 警告，macOS 首次�
 
 ## 9. v1 不包含
 
-多人共用、雲端同步、自動更新、舊版本還原、執行或測試 MCP、使用者層級（全域）的啟用。
+多人共用、雲端同步、自動更新、記住 Skill 來源並檢查更新、私有儲存庫、舊版本還原、執行或測試 MCP、使用者層級（全域）的啟用。
 
 ## 10. 查證狀態
 
@@ -144,6 +149,7 @@ v1 不做程式碼簽章。Windows 會出現 SmartScreen 警告，macOS 首次�
 - Windows 上啟動 `npx` 不需要 `cmd /c`。
 - 遠端（HTTP、SSE）MCP 只驗證過寫入格式，未實際連線。
 - macOS 版本尚未執行過。
+- 從網址加入：Windows 上以 `anthropics/skills` 實測列出、子資料夾與匯入皆正常，匯入的檔案與 Git 原始內容一致。GitLab、Gitea **尚未實際連線**。
 
 參考：
 [Claude Code Skills](https://code.claude.com/docs/en/skills)、

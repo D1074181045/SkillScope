@@ -6,6 +6,7 @@ mod files;
 mod git;
 mod import;
 mod model;
+mod remote;
 mod store;
 
 pub use apply::{
@@ -13,6 +14,7 @@ pub use apply::{
 };
 pub use import::{ImportOutcome, ImportStatus, parse_mcp_json};
 pub use model::*;
+pub use remote::{RepoScan, RepoSkill, RepoSkillStatus};
 pub use store::App;
 
 #[derive(Debug, thiserror::Error)]

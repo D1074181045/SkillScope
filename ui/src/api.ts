@@ -33,6 +33,20 @@ export interface ImportOutcome {
   message: string | null;
 }
 
+export interface RepoSkill {
+  path: string;
+  name: string;
+  description: string;
+  status: "new" | "same" | "differs" | "invalid";
+  message: string | null;
+}
+
+export interface RepoScan {
+  id: number;
+  url: string;
+  skills: RepoSkill[];
+}
+
 export interface KeyValue {
   key: string;
   value: string;
@@ -121,6 +135,10 @@ export const api = {
   skills: () => invoke<Skill[]>("list_skills"),
   importSkills: (path: string, overwrite: boolean) =>
     invoke<ImportOutcome[]>("import_skills", { path, overwrite }),
+  scanRepo: (url: string) => invoke<RepoScan>("scan_repo", { url }),
+  importRepo: (scanId: number, paths: string[]) =>
+    invoke<ImportOutcome[]>("import_repo", { scanId, paths }),
+  closeRepo: () => invoke<void>("close_repo"),
   skillFiles: (id: number) => invoke<SkillFile[]>("skill_files", { id }),
   readSkillFile: (id: number, path: string) => invoke<string>("read_skill_file", { id, path }),
   deleteSkill: (id: number) => invoke<void>("delete_skill", { id }),
