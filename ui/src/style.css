@@ -98,7 +98,8 @@ input[type="checkbox"]:disabled { opacity: 0.45; cursor: default; }
 
 .page { display: grid; grid-template-columns: 256px 1fr; height: 100%; }
 .page.drop { outline: 3px dashed var(--accent); outline-offset: -8px; }
-.list, .detail { min-width: 0; min-height: 0; overflow-y: auto; }
+/* 沒有 relative 時，裡面絕對定位的元素不會跟著捲動，也不會被裁切。 */
+.list, .detail { position: relative; min-width: 0; min-height: 0; overflow-y: auto; }
 .list { background: var(--bg); border-right: 1px solid var(--line); }
 .list > header { position: sticky; top: 0; z-index: 1; background: var(--bg); padding: 22px 14px 12px; display: grid; gap: 12px; }
 .list > header button { padding-inline: 8px; }
