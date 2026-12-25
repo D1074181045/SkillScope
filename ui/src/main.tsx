@@ -1,28 +1,40 @@
-import { StrictMode, useCallback, useEffect, useRef, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { type ReactNode, StrictMode, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { api, type GlobalItem, type Mcp, type Project, type Skill } from "./api";
-import { Icon, type IconName } from "./icons";
+import { type Agent, api, type Mcp, type Plan, type Preset, type Project, type Skill } from "./api";
+import { useUnmanaged } from "./GlobalImport";
+import { AgentMark, Icon, type IconName } from "./icons";
 import { Mcps } from "./Mcps";
-import { Projects } from "./Projects";
+import { pendingCount } from "./Plan";
+import { Presets } from "./Presets";
 import { Settings } from "./Settings";
+import { useSkillChange } from "./skillChange";
 import { Skills } from "./Skills";
 import "./style.css";
 import { applyTheme, ThemeSwitch } from "./theme";
 import type { Actions } from "./ui";
+import { Workspace } from "./Workspace";
 
-type Page = "projects" | "skills" | "mcps";
+type Page = "skills" | "mcps" | "presets" | "settings" | "global" | `agent:${string}` | `project:${number}`;
+
+interface Data {
+  skills: Skill[];
+  mcps: Mcp[];
+  projects: Project[];
+  agents: Agent[];
+  presets: Preset[];
+}
 
 function App() {
-  const [page, setPage] = useState<Page>("projects");
-  const [data, setData] = useState<{ skills: Skill[]; mcps: Mcp[]; projects: Project[] }>();
-  const [found, setFound] = useState<GlobalItem[]>([]);
-  const [settings, setSettings] = useState(false);
+  const [page, setPage] = useState<Page>("skills");
+  const [data, setData] = useState<Data>();
+  const [plans, setPlans] = useState<Record<number, Plan | string>>({});
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; error: boolean }>();
 
   const reload = useCallback(async () => {
-    const [skills, mcps, projects] = await Promise.all([api.skills(), api.mcps(), api.projects()]);
-    setData({ skills, mcps, projects });
+    const [skills, mcps, projects, agents, presets] = await Promise.all([api.skills(), api.mcps(), api.projects(), api.agents(), api.presets()]);
+    setData({ skills, mcps, projects, agents, presets });
   }, []);
 
   const run = useCallback<Actions["run"]>(
@@ -45,17 +57,15 @@ function App() {
 
   useEffect(() => void run(async () => {}), [run]);
 
-  // 偵測本機的全域項目；切回視窗時重查，才能發現剛安裝的。失敗原因會在匯入視窗中顯示。
+  // 每次資料更新後重新比對，讓狀態與「待套用」保持正確。
   useEffect(() => {
     if (!data) return;
     let current = true;
-    const detect = () => void api.scanGlobal().then((items) => current && setFound(items), () => {});
-    detect();
-    window.addEventListener("focus", detect);
-    return () => {
-      current = false;
-      window.removeEventListener("focus", detect);
-    };
+    for (const project of data.projects) {
+      const store = (plan: Plan | string) => current && setPlans((old) => ({ ...old, [project.id]: plan }));
+      api.plan(project.id).then(store, (error) => store(String(error)));
+    }
+    return () => void (current = false);
   }, [data]);
 
   useEffect(() => {
@@ -64,12 +74,40 @@ function App() {
     return () => clearTimeout(timer);
   }, [message]);
 
-  const pages: { id: Page; label: string; icon: IconName; count?: number }[] = [
-    { id: "projects", label: "專案", icon: "folder", count: data?.projects.filter((project) => !project.global).length },
+  const agents = data?.agents ?? [];
+  const global = data?.projects.find((project) => project.global);
+  const found = useUnmanaged(global?.id, data);
+  const { change, dialog } = useSkillChange(agents, run, busy);
+
+  const add = async () => {
+    const path = await open({ directory: true });
+    if (path) await run(async () => setPage(`project:${await api.addProject(path)}`));
+  };
+
+  const link = (id: Page, icon: ReactNode, label: string, count?: ReactNode) => (
+    <button key={id} aria-current={page === id ? "page" : undefined} title={label} onClick={() => setPage(id)}>
+      {icon}
+      <span className="name">{label}</span>
+      {count}
+    </button>
+  );
+  const number = (value?: number) => <span className="count">{value}</span>;
+  const used = (project: Project, agent?: string) =>
+    new Set(project.skills.filter((choice) => !agent || choice.agent === agent).map((choice) => choice.skill_id)).size;
+  const pending = (id?: number) => {
+    const plan = id === undefined ? undefined : plans[id];
+    const total = typeof plan === "object" ? pendingCount(plan) : 0;
+    return total > 0 && <span className="badge" title={`${total} 項變更待套用`}>{total}</span>;
+  };
+  const library: { id: Page; label: string; icon: IconName; count?: number }[] = [
     { id: "skills", label: "Skill 庫", icon: "layers", count: data?.skills.length },
     { id: "mcps", label: "MCP 庫", icon: "plug", count: data?.mcps.length },
+    { id: "presets", label: "Preset", icon: "bookmark", count: data?.presets.length },
   ];
-  const actions = { run, busy, found };
+  const projects = data?.projects.filter((project) => !project.global) ?? [];
+  const inAgent = page.startsWith("agent:") ? agents.find((agent) => `agent:${agent.key}` === page) : undefined;
+  const workspace = page === "global" || inAgent ? global : projects.find((project) => `project:${project.id}` === page);
+  const actions = { run, busy };
 
   return (
     <>
@@ -78,25 +116,48 @@ function App() {
           <Icon name="layers" />
           SkillScope
         </h1>
-        {pages.map(({ id, label, icon, count }) => (
-          <button key={id} aria-current={page === id ? "page" : undefined} onClick={() => setPage(id)}>
-            <Icon name={icon} />
-            <span>{label}</span>
-            <span className="count">{count}</span>
+        <div className="nav-scroll">
+          {library.map(({ id, label, icon, count }) => link(id, <Icon name={icon} />, label, number(count)))}
+          {global && (
+            <>
+              <h2>全域</h2>
+              {link("global", <Icon name="globe" />, "所有 Agent", pending(global.id) || number(used(global)))}
+              {agents
+                .filter((agent) => agent.visible && agent.global_dir)
+                .map((agent) => link(`agent:${agent.key}`, <AgentMark id={agent.key} name={agent.name} />, agent.name, number(used(global, agent.key))))}
+            </>
+          )}
+          <h2>專案</h2>
+          {projects.map((project) => link(`project:${project.id}`, <Icon name="folder" />, project.name, pending(project.id) || number(used(project))))}
+          <button disabled={busy} onClick={() => void add()}>
+            <Icon name="plus" />
+            <span className="name">加入專案資料夾</span>
           </button>
-        ))}
-        <button className="open-settings" onClick={() => setSettings(true)}>
-          <Icon name="sliders" />
-          <span>設定</span>
-        </button>
+        </div>
+        {link("settings", <Icon name="sliders" />, "設定")}
         <ThemeSwitch />
       </nav>
       <main>
-        {data && page === "projects" && <Projects {...data} {...actions} />}
-        {data && page === "skills" && <Skills skills={data.skills} {...actions} />}
-        {data && page === "mcps" && <Mcps mcps={data.mcps} {...actions} />}
+        {data && page === "skills" && <Skills {...data} global={global} plan={global && plans[global.id]} found={found} change={change} {...actions} />}
+        {data && page === "mcps" && <Mcps mcps={data.mcps} global={global} found={found} {...actions} />}
+        {data && page === "presets" && <Presets {...data} {...actions} />}
+        {data && page === "settings" && <Settings agents={agents} {...actions} />}
+        {data && workspace && (
+          <Workspace
+            key={page}
+            {...data}
+            project={workspace}
+            agent={inAgent}
+            global={workspace.global ? undefined : global}
+            found={found}
+            plan={plans[workspace.id]}
+            change={change}
+            onRemoved={() => setPage("global")}
+            {...actions}
+          />
+        )}
       </main>
-      {settings && <Settings run={run} busy={busy} onClose={() => setSettings(false)} />}
+      {dialog}
       {message && <Toast key={message.text} {...message} onClose={() => setMessage(undefined)} />}
     </>
   );

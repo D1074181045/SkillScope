@@ -1,6 +1,6 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { useState } from "react";
-import { api, type GlobalItem, type KeyValue, type Mcp, type McpInput, type Transport } from "./api";
+import { api, type GlobalItem, type KeyValue, type Mcp, type McpInput, type Transport, type Project } from "./api";
 import { Detected } from "./GlobalImport";
 import { Icon, Tile } from "./icons";
 import { type Actions, Confirm, Modal, UsedBy } from "./ui";
@@ -22,7 +22,7 @@ const EMPTY: McpInput = {
   headers: [],
 };
 
-export function Mcps({ mcps, found, run, busy }: { mcps: Mcp[]; found: GlobalItem[] } & Actions) {
+export function Mcps({ mcps, global, found, run, busy }: { mcps: Mcp[]; global?: Project; found: GlobalItem[] } & Actions) {
   const [selected, setSelected] = useState<number | "new">();
   const [pasting, setPasting] = useState(false);
   const [draft, setDraft] = useState<McpInput>(EMPTY);
@@ -52,7 +52,7 @@ export function Mcps({ mcps, found, run, busy }: { mcps: Mcp[]; found: GlobalIte
             </button>
           </div>
         </header>
-        <Detected found={found} kind="mcp" run={run} busy={busy} />
+        <Detected project={global} found={found} kind="mcp" run={run} busy={busy} />
         <ul>
           {mcps.map((mcp) => (
             <li key={mcp.id}>

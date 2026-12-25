@@ -36,7 +36,7 @@ commands! {
     };
     skill_files(id: i64) -> Vec<SkillFile> = |app| app.skill_files(id);
     read_skill_file(id: i64, path: String) -> String = |app| app.read_skill_file(id, &path);
-    delete_skill(id: i64) -> () = |app| app.delete_skill(id);
+    delete_skills(ids: Vec<i64>) -> () = |app| app.delete_skills(&ids);
 
     list_mcps() -> Vec<Mcp> = |app| app.mcps();
     parse_mcp(text: String) -> Vec<McpInput> = |_app| parse_mcp_json(&text);
@@ -46,18 +46,32 @@ commands! {
     delete_mcp(id: i64) -> () = |app| app.delete_mcp(id);
 
     list_projects() -> Vec<Project> = |app| app.projects();
-    add_project(path: String, tools: Vec<Tool>) -> i64 =
-        |app| app.add_project(Path::new(&path), &tools);
-    update_project(id: i64, name: String, tools: Vec<Tool>, git_exclude: bool) -> () =
-        |app| app.update_project(id, &name, &tools, git_exclude);
+    add_project(path: String) -> i64 = |app| app.add_project(Path::new(&path));
+    update_project(id: i64, name: String, git_exclude: bool) -> () =
+        |app| app.update_project(id, &name, git_exclude);
     delete_project(id: i64) -> () = |app| app.delete_project(id);
-    set_skill(project_id: i64, choice: SkillChoice, enabled: bool) -> () =
-        |app| app.set_skill(project_id, choice, enabled);
+    set_skills(project_id: i64, change: SkillChange) -> SkillChangeReport =
+        |app| app.set_skills(project_id, &change);
     set_mcp(project_id: i64, choice: McpChoice, enabled: bool) -> () =
         |app| app.set_mcp(project_id, choice, enabled);
 
-    scan_global() -> Vec<GlobalItem> = |app| app.scan_global();
-    collect_global(keys: Vec<String>) -> Vec<ImportOutcome> = |app| app.collect_global(&keys);
+    scan_unmanaged(project_id: i64) -> Vec<GlobalItem> = |app| app.scan_unmanaged(project_id);
+    collect(project_id: i64, keys: Vec<String>) -> Vec<ImportOutcome> =
+        |app| app.collect(project_id, &keys);
+
+    list_agents() -> Vec<Agent> = |app| app.agents();
+    save_agent(key: Option<String>, input: AgentInput) -> String =
+        |app| app.save_agent(key.as_deref(), &input);
+    show_agent(key: String, visible: bool) -> () = |app| app.show_agent(&key, visible);
+    delete_agent(key: String) -> () = |app| app.delete_agent(&key);
+
+    list_presets() -> Vec<Preset> = |app| app.presets();
+    save_preset(id: Option<i64>, name: String, skills: Vec<i64>) -> i64 =
+        |app| app.save_preset(id, &name, &skills);
+    delete_preset(id: i64) -> () = |app| app.delete_preset(id);
+
+    link_skills() -> bool = |app| app.link_skills();
+    set_link_skills(link: bool) -> () = |app| app.set_link_skills(link);
 
     backups_kept() -> u32 = |app| app.backups_kept();
     set_backups_kept(count: u32) -> () = |app| app.set_backups_kept(count);

@@ -7,6 +7,10 @@ export interface Actions {
   busy: boolean;
 }
 
+/** 依名稱與描述搜尋。 */
+export const matches = (item: { name: string; description?: string }, query: string) =>
+  `${item.name} ${item.description ?? ""}`.toLowerCase().includes(query.trim().toLowerCase());
+
 export function Modal(props: {
   title: string;
   wide?: boolean;
@@ -60,10 +64,10 @@ export function Confirm(props: {
 }
 
 export function UsedBy({ projects }: { projects: string[] }) {
-  if (projects.length === 0) return <p>目前沒有專案使用。</p>;
+  if (projects.length === 0) return <p>目前沒有任何地方使用。</p>;
   return (
     <p>
-      使用中的專案：{projects.join("、")}。刪除後，這些專案在下次套用時會一併移除已寫入的內容。
+      使用中的位置：{projects.join("、")}。刪除後，已寫入的內容會列為「待套用」，到這些頁面套用時才移除。
     </p>
   );
 }

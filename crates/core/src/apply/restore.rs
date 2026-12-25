@@ -51,13 +51,19 @@ struct Found {
 
 impl App {
     pub fn backups(&self, project_id: i64) -> Result<Vec<BackupInfo>> {
-        let project = store::find_project(&self.conn(), project_id)?;
+        let (project, known) = {
+            let conn = self.conn();
+            (
+                store::find_project(&conn, project_id)?,
+                self.known_folders(&conn)?,
+            )
+        };
         let mut backups = Vec::new();
         for (id, dir) in self.backup_dirs(project_id)? {
             let mut skills = BTreeSet::new();
-            for group in SkillGroup::ALL {
+            for folder in skill_folders(&known, &dir)? {
                 skills.extend(
-                    entries(&dir.join(group.dir()))?
+                    entries(&dir.join(folder))?
                         .into_iter()
                         .map(|(name, _)| name),
                 );
@@ -82,10 +88,11 @@ impl App {
     }
 
     pub fn backup_items(&self, project_id: i64, backup: &str) -> Result<BackupDetail> {
-        let project = store::find_project(&self.conn(), project_id)?;
+        let conn = self.conn();
+        let project = store::find_project(&conn, project_id)?;
         let dir = self.find_backup(project_id, backup)?;
         let items: Vec<_> = self
-            .read_backup(&project, &dir)?
+            .read_backup(&conn, &project, &dir)?
             .into_iter()
             .map(|found| found.item)
             .collect();
@@ -113,7 +120,7 @@ impl App {
         }
         let source = self.find_backup(project_id, backup)?;
         let steps: Vec<Step> = self
-            .read_backup(&project, &source)?
+            .read_backup(&conn, &project, &source)?
             .into_iter()
             .filter(|found| keys.contains(&found.item.key))
             .filter_map(|found| found.step)
@@ -146,9 +153,8 @@ impl App {
             match &step.key.0 {
                 Slot::Mcp(tool) => configs.entry(*tool).or_default().push(step),
                 Slot::Skill(_) => {
-                    let desired = step.desired.as_ref();
-                    match deploy_skill(&root.join(target), desired, &mut current, target) {
-                        Ok(()) => report.changed += 1,
+                    match self.deploy_skill(&root.join(target), &step, &mut current) {
+                        Ok(_) => report.changed += 1,
                         Err(error) => report.errors.push(FileError {
                             target: target.clone(),
                             message: error.to_string(),
@@ -186,19 +192,24 @@ impl App {
         }
     }
 
-    fn read_backup(&self, project: &Project, dir: &Path) -> Result<Vec<Found>> {
+    fn read_backup(&self, conn: &Connection, project: &Project, dir: &Path) -> Result<Vec<Found>> {
         let root = Path::new(&project.path);
         let mut found = Vec::new();
-        for &group in SkillGroup::ALL {
-            for (name, path) in entries(&dir.join(group.dir()))? {
-                let slot = Slot::Skill(group);
+        for folder in skill_folders(&self.known_folders(conn)?, dir)? {
+            for (name, path) in entries(&dir.join(&folder))? {
+                let slot = Slot::Skill(folder.clone());
                 let target = slot.target(&name, project.global);
                 // 備份連結時只保留連結本身，不知道原本的內容是否還在。
                 let is_dir = fs::symlink_metadata(&path).at(&path)?.is_dir();
                 let content = if is_dir {
                     files::hash_dir(&path).and_then(|hash| {
-                        let actual = files::hash_dir(&root.join(&target))?;
-                        Ok((hash.unwrap_or_default(), Source::Skill(path), actual))
+                        let actual = self.hash_skill(&root.join(&target))?;
+                        let source = Source::Skill {
+                            dir: path,
+                            id: None,
+                            link: false,
+                        };
+                        Ok((hash.unwrap_or_default(), source, actual))
                     })
                 } else {
                     invalid("這不是資料夾，請到備份資料夾手動處理")
@@ -275,6 +286,15 @@ impl App {
         Ok(found)
     }
 
+    fn known_folders(&self, conn: &Connection) -> Result<Vec<String>> {
+        let agents = agent::read_agents(conn, self.home())?;
+        let dirs = agents
+            .into_iter()
+            .flat_map(|agent| [agent.global_dir, agent.project_dir])
+            .flatten();
+        Ok(dirs.chain([SHARED.to_owned()]).collect())
+    }
+
     /// 附檔依雜湊存放，舊版本不再使用後就會清掉。
     fn has_missing_asset(&self, value: &Value) -> bool {
         match value {
@@ -336,6 +356,7 @@ fn describe(
             target,
             action,
             conflict: None,
+            linked: false,
             note: None,
         },
         key: (slot, name),
@@ -378,6 +399,44 @@ fn backup_path(tool: Tool, global: bool) -> String {
     } else {
         target.to_owned()
     }
+}
+
+/// 備份中放 Skill 的資料夾。Agent 的位置可能在備份之後改過，所以也從內容尋找。
+fn skill_folders(known: &[String], backup: &Path) -> Result<BTreeSet<String>> {
+    let mut folders: BTreeSet<String> = known
+        .iter()
+        .filter(|dir| backup.join(dir).is_dir())
+        .cloned()
+        .collect();
+    find_folders(backup, "", 6, &mut folders)?;
+    Ok(folders)
+}
+
+/// 找出直接含有 Skill 的資料夾；不跟隨連結。
+fn find_folders(
+    dir: &Path,
+    relative: &str,
+    depth: usize,
+    found: &mut BTreeSet<String>,
+) -> Result<()> {
+    if depth == 0 || found.contains(relative) {
+        return Ok(());
+    }
+    for (name, path) in entries(dir)? {
+        if !fs::symlink_metadata(&path).at(&path)?.is_dir() {
+            continue;
+        }
+        if path.join("SKILL.md").is_file() && !relative.is_empty() {
+            found.insert(relative.to_owned());
+            return Ok(());
+        }
+        let child = match relative {
+            "" => name,
+            _ => format!("{relative}/{name}"),
+        };
+        find_folders(&path, &child, depth - 1, found)?;
+    }
+    Ok(())
 }
 
 fn created_at(id: &str) -> i64 {

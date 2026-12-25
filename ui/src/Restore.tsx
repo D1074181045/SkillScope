@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type BackupDetail, type BackupInfo, type BackupItem, type Project, toolLabel } from "./api";
+import { type Agent, api, type BackupDetail, type BackupInfo, type BackupItem, type Project, slotLabel } from "./api";
 import { type Actions, Modal } from "./ui";
 
 const STATUS = { missing: "目前沒有，會加回", differs: "會取代目前的內容", same: "與目前相同", invalid: "無法還原" };
@@ -20,7 +20,7 @@ function summary({ skills, configs }: BackupInfo) {
 }
 
 /** 選一次備份，列出其中每個項目與目前的差異，再還原勾選的部分。 */
-export function Restore({ project, run, busy, onClose }: { project: Project; onClose: () => void } & Actions) {
+export function Restore({ project, agents, run, busy, onClose }: { project: Project; agents: Agent[]; onClose: () => void } & Actions) {
   const [backups, setBackups] = useState<BackupInfo[]>();
   const [backup, setBackup] = useState("");
   const [detail, setDetail] = useState<BackupDetail>();
@@ -66,12 +66,6 @@ export function Restore({ project, run, busy, onClose }: { project: Project; onC
     setSelected(next);
   };
 
-  const slot = (item: BackupItem) => {
-    if (item.kind === "mcp") return `MCP · ${toolLabel(item.slot)}`;
-    if (item.slot !== "agents") return `Skill · ${toolLabel(item.slot)}`;
-    return `Skill · ${project.global ? "Codex + Vibe" : ".agents 共用"}`;
-  };
-
   const restore = () =>
     run(async () => {
       const report = await api.restore(project.id, backup, [...selected], allow);
@@ -96,7 +90,7 @@ export function Restore({ project, run, busy, onClose }: { project: Project; onC
       }
     >
       {error && <p className="notice error">{error}</p>}
-      {backups?.length === 0 && <p className="empty">還沒有備份。套用時若移除或覆蓋了內容，就會產生備份。</p>}
+      {backups?.length === 0 && <p className="empty">還沒有備份。寫入時若移除或覆蓋了內容，就會產生備份。</p>}
       {backups && backups.length > 0 && (
         <>
           <p className="hint">
@@ -131,7 +125,7 @@ export function Restore({ project, run, busy, onClose }: { project: Project; onC
                 <label>
                   <input type="checkbox" disabled={!selectable(item)} checked={selected.has(item.key)} onChange={() => toggle(item)} />
                   <div>
-                    <strong>{item.name}</strong> <small>{slot(item)}</small>{" "}
+                    <strong>{item.name}</strong> <small>{slotLabel(agents, item, project.global)}</small>{" "}
                     <small className={`status ${item.status}`}>{STATUS[item.status]}</small>
                     <small className="path">{project.global ? `~/${item.target}` : item.target}</small>
                     {item.message && <p className="status">{item.message}</p>}

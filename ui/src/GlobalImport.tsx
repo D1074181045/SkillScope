@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type GlobalItem } from "./api";
+import { api, type GlobalItem, type Project } from "./api";
 import { type Actions, Modal } from "./ui";
 
 const KINDS = [
@@ -23,19 +23,36 @@ function note(item: GlobalItem) {
   return parts.join("，");
 }
 
-/** 列出使用者資料夾中現有的全域項目，選擇要匯入庫中並接手管理的；`kind` 限定只列一種。 */
-export function GlobalImport({ kind, run, busy, onClose }: { kind?: Kind; onClose: () => void } & Actions) {
+/** 偵測全域或專案中尚未管理的項目；切回視窗時重查，才能發現剛安裝的。失敗原因會在匯入視窗中顯示。 */
+export function useUnmanaged(projectId: number | undefined, data: unknown) {
+  const [found, setFound] = useState<{ id?: number; items: GlobalItem[] }>({ items: [] });
+  useEffect(() => {
+    if (projectId === undefined) return;
+    let current = true;
+    const detect = () => void api.scanUnmanaged(projectId).then((items) => current && setFound({ id: projectId, items }), () => {});
+    detect();
+    window.addEventListener("focus", detect);
+    return () => {
+      current = false;
+      window.removeEventListener("focus", detect);
+    };
+  }, [projectId, data]);
+  return found.id === projectId ? found.items : [];
+}
+
+/** 列出全域或專案中現有的項目，選擇要匯入庫中並接手管理的；`kind` 限定只列一種。 */
+export function GlobalImport({ project, kind, run, busy, onClose }: { project: Project; kind?: Kind; onClose: () => void } & Actions) {
   const [items, setItems] = useState<GlobalItem[]>();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
 
   useEffect(() => {
-    api.scanGlobal().then(
+    api.scanUnmanaged(project.id).then(
       (items) => setItems(items.filter((item) => !kind || item.kind === kind)),
       (error) => setError(String(error)),
     );
-  }, [kind]);
+  }, [project.id, kind]);
 
   const visible = (items ?? []).filter((item) =>
     `${item.name} ${item.description} ${item.location}`.toLowerCase().includes(query.trim().toLowerCase()),
@@ -66,7 +83,7 @@ export function GlobalImport({ kind, run, busy, onClose }: { kind?: Kind; onClos
 
   const collect = () =>
     run(async () => {
-      const outcomes = await api.collectGlobal([...selected]);
+      const outcomes = await api.collect(project.id, [...selected]);
       onClose();
       const failed = outcomes.filter((item) => item.status === "failed");
       const summary = `已匯入 ${outcomes.length - failed.length} 項`;
@@ -76,7 +93,7 @@ export function GlobalImport({ kind, run, busy, onClose }: { kind?: Kind; onClos
 
   return (
     <Modal
-      title="匯入本機的全域項目"
+      title={project.global ? "匯入本機的全域項目" : `匯入「${project.name}」中的項目`}
       wide
       onClose={onClose}
       footer={
@@ -88,16 +105,16 @@ export function GlobalImport({ kind, run, busy, onClose }: { kind?: Kind; onClos
         </>
       }
     >
-      <p className="hint">選取的項目會加入庫中，並在「專案 → 全域」勾選，之後由 SkillScope 管理。匯入不會改動原本的檔案，沒選的項目也不會動到。</p>
+      <p className="hint">選取的項目會加入庫中，並在原本的 Agent 開啟，之後由 SkillScope 管理。匯入不會改動原本的檔案，沒選的項目也不會動到。</p>
       {error && <p className="notice error">{error}</p>}
-      {items?.length === 0 && <p className="empty">沒有尚未管理的全域項目。</p>}
+      {items?.length === 0 && <p className="empty">沒有尚未管理的項目。</p>}
       {items && items.length > 0 && (
         <div className="row spread">
           <label className="check">
             <input type="checkbox" disabled={candidates.length === 0} checked={allSelected} onChange={() => choose(candidates, !allSelected)} />
             全選
           </label>
-          <input type="search" aria-label="搜尋全域項目" placeholder={`搜尋 ${items.length} 個項目`} value={query} onChange={(event) => setQuery(event.target.value)} />
+          <input type="search" aria-label="搜尋項目" placeholder={`搜尋 ${items.length} 個項目`} value={query} onChange={(event) => setQuery(event.target.value)} />
         </div>
       )}
       {KINDS.map(({ id, label }) => {
@@ -113,8 +130,8 @@ export function GlobalImport({ kind, run, busy, onClose }: { kind?: Kind; onClos
                     <input type="checkbox" disabled={!selectable(item)} checked={selected.has(item.key)} onChange={(event) => choose([item], event.target.checked)} />
                     <div>
                       <strong>{item.name}</strong> <small className={`status ${item.status}`}>{note(item)}</small>
-                      <small className="path">~/{item.location}</small>
-                      {item.description && <p>{item.description}</p>}
+                      <small className="path">{project.global ? `~/${item.location}` : item.location}</small>
+                      {item.description && <p className={item.kind === "mcp" ? "full" : undefined}>{item.description}</p>}
                       {item.message && <p className="status">{item.message}</p>}
                     </div>
                   </label>
@@ -139,12 +156,13 @@ function readDismissed(): string[] {
   }
 }
 
-/** 本機有庫中還沒有的全域項目時提示匯入。關閉後不再提示同一批，直到出現新的項目。 */
-export function Detected({ found, kind, run, busy }: { found: GlobalItem[]; kind?: Kind } & Actions) {
+/** 有庫中還沒有的項目時提示匯入。關閉後不再提示同一批，直到出現新的項目。 */
+export function Detected({ project, found, kind, run, busy }: { project?: Project; found: GlobalItem[]; kind?: Kind } & Actions) {
   const [opened, setOpened] = useState(false);
   const [dismissed, setDismissed] = useState(readDismissed);
   const fresh = found.filter((item) => item.status === "new" && (!kind || item.kind === kind));
-  const names = new Set(fresh.map(nameKey));
+  // 全域沿用舊版的寫法，已經選過「不再提示」的才不會再出現。
+  const names = new Set(fresh.map((item) => (project && !project.global ? `${project.id}/` : "") + nameKey(item)));
   const counts = KINDS.map(({ id, label }) => {
     const total = new Set(fresh.filter((item) => item.kind === id).map(nameKey)).size;
     return total > 0 ? `${total} 個 ${label}` : "";
@@ -160,7 +178,9 @@ export function Detected({ found, kind, run, busy }: { found: GlobalItem[]; kind
     <>
       {[...names].some((name) => !dismissed.includes(name)) && (
         <div className="detected" role="status">
-          <p>本機已有 {counts.join("、")} 尚未加入。</p>
+          <p>
+            {project?.global === false ? "這個專案" : "本機"}已有 {counts.join("、")} 尚未加入。
+          </p>
           <div className="row">
             <button className="primary" disabled={busy} onClick={() => setOpened(true)}>
               選擇匯入
@@ -169,7 +189,7 @@ export function Detected({ found, kind, run, busy }: { found: GlobalItem[]; kind
           </div>
         </div>
       )}
-      {opened && <GlobalImport kind={kind} run={run} busy={busy} onClose={() => setOpened(false)} />}
+      {opened && project && <GlobalImport project={project} kind={kind} run={run} busy={busy} onClose={() => setOpened(false)} />}
     </>
   );
 }

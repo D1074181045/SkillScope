@@ -28,19 +28,12 @@ macro_rules! text_enum {
     };
 }
 
+// 能管理 MCP 的 Agent；字串值與 Agent 的 key 相同。
 text_enum!(Tool {
     Claude = "claude",
     Codex = "codex",
     Antigravity = "antigravity",
     Vibe = "vibe",
-});
-
-// 專案內 Codex、Antigravity、Vibe 讀同一個 `.agents/skills`，所以 Skill 只能分兩組；
-// 全域的 Antigravity 使用自己的資料夾，因此多一組。
-text_enum!(SkillGroup {
-    Claude = "claude",
-    Agents = "agents",
-    Antigravity = "antigravity",
 });
 
 text_enum!(Transport {
@@ -59,27 +52,8 @@ impl Tool {
         }
     }
 
-    pub fn skill_group(self, global: bool) -> SkillGroup {
-        match self {
-            Self::Claude => SkillGroup::Claude,
-            Self::Antigravity if global => SkillGroup::Antigravity,
-            Self::Codex | Self::Antigravity | Self::Vibe => SkillGroup::Agents,
-        }
-    }
-
     pub fn supports(self, transport: Transport) -> bool {
         transport != Transport::Sse || self == Self::Claude
-    }
-}
-
-impl SkillGroup {
-    /// Skill 資料夾，相對於專案或使用者資料夾，以 `/` 分隔。
-    pub fn dir(self) -> &'static str {
-        match self {
-            Self::Claude => ".claude/skills",
-            Self::Agents => ".agents/skills",
-            Self::Antigravity => ".gemini/config/skills",
-        }
     }
 }
 
@@ -232,15 +206,14 @@ pub struct Project {
     pub path: String,
     pub exists: bool,
     pub git_exclude: bool,
-    pub tools: Vec<Tool>,
     pub skills: Vec<SkillChoice>,
     pub mcps: Vec<McpChoice>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SkillChoice {
     pub skill_id: i64,
-    pub group: SkillGroup,
+    pub agent: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

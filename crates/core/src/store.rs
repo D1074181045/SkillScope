@@ -37,16 +37,29 @@ CREATE TABLE projects (
     git_exclude INTEGER NOT NULL DEFAULT 1,
     is_global INTEGER NOT NULL DEFAULT 0
 );
-CREATE TABLE project_tools (
-    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    tool TEXT NOT NULL,
-    PRIMARY KEY (project_id, tool)
+-- 自訂的 Agent，以及內建 Agent 被改過的設定；NULL 代表用預設值。
+CREATE TABLE agents (
+    key TEXT PRIMARY KEY,
+    name TEXT,
+    global_dir TEXT,
+    project_dir TEXT,
+    visible INTEGER,
+    custom INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE project_skills (
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     skill_id INTEGER NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
-    skill_group TEXT NOT NULL,
-    PRIMARY KEY (project_id, skill_id, skill_group)
+    agent TEXT NOT NULL,
+    PRIMARY KEY (project_id, skill_id, agent)
+);
+CREATE TABLE presets (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE
+);
+CREATE TABLE preset_skills (
+    preset_id INTEGER NOT NULL REFERENCES presets(id) ON DELETE CASCADE,
+    skill_id INTEGER NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
+    PRIMARY KEY (preset_id, skill_id)
 );
 CREATE TABLE project_mcps (
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -55,7 +68,8 @@ CREATE TABLE project_mcps (
     extra TEXT,
     PRIMARY KEY (project_id, mcp_id, tool)
 );
--- 已寫入專案的項目。kind 為 skill 或 mcp；slot 為 Skill 群組或工具。
+-- 已寫入專案的項目。kind 為 skill 或 mcp；slot 為 Skill 所在的資料夾或 MCP 的工具。
+-- 以連結放入的 Skill，hash 為 link:<skill id>。
 CREATE TABLE deployments (
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     kind TEXT NOT NULL,
@@ -70,7 +84,7 @@ CREATE TABLE settings (
     key TEXT PRIMARY KEY,
     value INTEGER NOT NULL
 );
-PRAGMA user_version = 3;
+PRAGMA user_version = 4;
 ";
 
 const UPGRADE_1: &str = "
@@ -86,6 +100,64 @@ CREATE TABLE settings (
 );
 PRAGMA user_version = 3;
 ";
+
+/// Skill 的開關從「資料夾群組」改為 Agent。
+/// 沒勾選的工具原本就不寫入，所以不轉換；部署紀錄改記實際資料夾，檔案本身不動。
+const UPGRADE_3: &str = "
+CREATE TABLE agents (
+    key TEXT PRIMARY KEY,
+    name TEXT,
+    global_dir TEXT,
+    project_dir TEXT,
+    visible INTEGER,
+    custom INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE presets (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE
+);
+CREATE TABLE preset_skills (
+    preset_id INTEGER NOT NULL REFERENCES presets(id) ON DELETE CASCADE,
+    skill_id INTEGER NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
+    PRIMARY KEY (preset_id, skill_id)
+);
+CREATE TABLE new_project_skills (
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    skill_id INTEGER NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
+    agent TEXT NOT NULL,
+    PRIMARY KEY (project_id, skill_id, agent)
+);
+INSERT INTO new_project_skills (project_id, skill_id, agent)
+    SELECT s.project_id, s.skill_id, t.tool
+    FROM project_skills s
+    JOIN projects p ON p.id = s.project_id
+    JOIN project_tools t ON t.project_id = s.project_id
+    WHERE s.skill_group = CASE
+        WHEN t.tool = 'claude' THEN 'claude'
+        WHEN t.tool = 'antigravity' AND p.is_global THEN 'antigravity'
+        ELSE 'agents'
+    END;
+DROP TABLE project_skills;
+ALTER TABLE new_project_skills RENAME TO project_skills;
+DELETE FROM project_mcps WHERE NOT EXISTS (
+    SELECT 1 FROM project_tools t
+    WHERE t.project_id = project_mcps.project_id AND t.tool = project_mcps.tool
+);
+DROP TABLE project_tools;
+UPDATE deployments SET slot = CASE slot
+    WHEN 'claude' THEN '.claude/skills'
+    WHEN 'agents' THEN '.agents/skills'
+    WHEN 'antigravity' THEN '.gemini/config/skills'
+    ELSE slot
+END WHERE kind = 'skill';
+PRAGMA user_version = 4;
+";
+
+const LINK_SKILLS: &str = "link_skills";
+/// 庫中指向目前版本的連結；專案連到這裡，更新時才不必逐一重建。
+const CURRENT: &str = "current";
+/// 部署紀錄中代表「以連結放入」的前綴。
+pub(crate) const LINK: &str = "link:";
 
 const BACKUPS_KEPT: &str = "backups_kept";
 const DEFAULT_BACKUPS_KEPT: u32 = 20;
@@ -146,9 +218,10 @@ impl App {
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
         match conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? {
             0 => conn.execute_batch(&format!("BEGIN;{SCHEMA}COMMIT;"))?,
-            1 => conn.execute_batch(&format!("BEGIN;{UPGRADE_1}{UPGRADE_2}COMMIT;"))?,
-            2 => conn.execute_batch(&format!("BEGIN;{UPGRADE_2}COMMIT;"))?,
-            3 => {}
+            1 => conn.execute_batch(&format!("BEGIN;{UPGRADE_1}{UPGRADE_2}{UPGRADE_3}COMMIT;"))?,
+            2 => conn.execute_batch(&format!("BEGIN;{UPGRADE_2}{UPGRADE_3}COMMIT;"))?,
+            3 => conn.execute_batch(&format!("BEGIN;{UPGRADE_3}COMMIT;"))?,
+            4 => {}
             _ => return invalid("資料庫由較新版本的 SkillScope 建立，請更新程式"),
         }
         let app = Self {
@@ -178,14 +251,15 @@ impl App {
             conn.execute("UPDATE projects SET path = ?1 WHERE is_global = 1", [home])?;
             return Ok(());
         }
-        let transaction = conn.unchecked_transaction()?;
-        transaction.execute(
+        conn.execute(
             "INSERT INTO projects (name, path, git_exclude, is_global) VALUES ('全域', ?1, 0, 1)",
             [home],
         )?;
-        write_tools(&transaction, transaction.last_insert_rowid(), Tool::ALL)?;
-        transaction.commit()?;
         Ok(())
+    }
+
+    pub(crate) fn home(&self) -> Option<&Path> {
+        self.home.as_deref()
     }
 
     pub(crate) fn backup_dir(&self) -> PathBuf {
@@ -201,19 +275,94 @@ impl App {
         if !BACKUPS_RANGE.contains(&count) {
             return invalid("備份保留次數必須是 1 到 100");
         }
-        self.conn().execute(
-            "INSERT INTO settings (key, value) VALUES (?1, ?2)
-             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            params![BACKUPS_KEPT, count],
+        write_setting(&self.conn(), BACKUPS_KEPT, count)
+    }
+
+    /// 放入 Skill 時是否改用連結；只影響之後放入的。
+    pub fn link_skills(&self) -> Result<bool> {
+        read_link_skills(&self.conn())
+    }
+
+    pub fn set_link_skills(&self, link: bool) -> Result<()> {
+        write_setting(&self.conn(), LINK_SKILLS, link.into())
+    }
+
+    fn skill_library(&self) -> PathBuf {
+        self.data_dir.join("library").join("skills")
+    }
+
+    pub(crate) fn current_link(&self, id: i64) -> PathBuf {
+        self.skill_root(id).join(CURRENT)
+    }
+
+    /// 讓 `current` 指向指定版本，並回傳它的位置。
+    pub(crate) fn point_current(&self, id: i64, hash: &str) -> Result<PathBuf> {
+        let link = self.current_link(id);
+        let target = self.skill_dir(id, hash);
+        if files::read_link(&link).as_ref() != Some(&target) {
+            files::remove(&link)?;
+            files::link_dir(&target, &link)?;
+        }
+        Ok(link)
+    }
+
+    /// 若 `path` 是 SkillScope 建立、指向庫中 Skill 的連結，回傳 Skill 的編號。
+    pub(crate) fn linked_skill(&self, path: &Path) -> Option<i64> {
+        let target = files::read_link(path)?;
+        let id = target.strip_prefix(self.skill_library()).ok()?;
+        let id = id.parent()?.to_str()?.parse().ok()?;
+        (target == self.current_link(id)).then_some(id)
+    }
+
+    /// 以連結使用時，使用者與 Agent 的修改會直接寫進庫中；把它當成新版本，讓雜湊與內容相符。
+    fn adopt_edits(&self, conn: &Connection) -> Result<()> {
+        let mut statement = conn.prepare(
+            "SELECT id, name, description, content_hash FROM skills
+             WHERE 'link:' || id IN (SELECT hash FROM deployments WHERE kind = 'skill')",
         )?;
+        let linked = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, name, mut description, old) in linked {
+            let dir = self.skill_dir(id, &old);
+            let Some(hash) = files::hash_dir(&dir)?.filter(|hash| *hash != old) else {
+                continue;
+            };
+            if let Ok(meta) = import::read_skill_meta(&dir)
+                && meta.name == name
+            {
+                description = meta.description;
+            }
+            let new = self.skill_dir(id, &hash);
+            files::remove(&new)?;
+            let transaction = conn.unchecked_transaction()?;
+            transaction.execute(
+                "UPDATE skills SET description = ?2, content_hash = ?3, updated_at = ?4
+                 WHERE id = ?1",
+                params![id, description, hash, now()],
+            )?;
+            // 用搬移而不是複製，期間的修改才不會遺失；檔案被占用時留待下次。
+            if fs::rename(&dir, &new).is_err() {
+                continue;
+            }
+            if let Err(error) = transaction.commit() {
+                let _ = fs::rename(&new, &dir);
+                return Err(error.into());
+            }
+            self.point_current(id, &hash)?;
+        }
         Ok(())
     }
 
     fn skill_root(&self, id: i64) -> PathBuf {
-        self.data_dir
-            .join("library")
-            .join("skills")
-            .join(id.to_string())
+        self.skill_library().join(id.to_string())
     }
 
     pub(crate) fn asset_library(&self) -> PathBuf {
@@ -244,21 +393,33 @@ impl App {
     }
 
     /// 移除沒有任何地方使用的檔案；被鎖住的留待下次。
+    /// 每次只清少量：一次刪掉很多檔案，會被防毒當成勒索軟體。
     pub(crate) fn collect_garbage(&self, conn: &Connection) {
         let collect = |sql: &str| -> Result<Vec<String>> {
             let mut statement = conn.prepare(sql)?;
             let rows = statement.query_map([], |row| row.get(0))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         };
-        let sweep = |root: PathBuf, keep: Vec<String>| {
+        let mut left = 2;
+        let mut sweep = |root: PathBuf, keep: Vec<String>, linked: &[String]| {
             for owner in fs::read_dir(&root).into_iter().flatten().flatten() {
+                if linked.contains(&owner.file_name().to_string_lossy().into_owned()) {
+                    continue;
+                }
                 for version in fs::read_dir(owner.path()).into_iter().flatten().flatten() {
                     let key = format!(
                         "{}/{}",
                         owner.file_name().to_string_lossy(),
                         version.file_name().to_string_lossy()
                     );
-                    if !keep.contains(&key) {
+                    if keep.contains(&key) {
+                        continue;
+                    }
+                    // 連結沒有內容，不計入。
+                    if version.path().is_symlink() {
+                        let _ = files::remove(&version.path());
+                    } else if left > 0 {
+                        left -= 1;
                         let _ = files::remove(&version.path());
                     }
                 }
@@ -266,14 +427,21 @@ impl App {
                 let _ = fs::remove_dir(owner.path());
             }
         };
-        if let Ok(keep) = collect("SELECT id || '/' || content_hash FROM skills") {
-            sweep(self.data_dir.join("library").join("skills"), keep);
+        // 已從庫中刪除、但專案仍連著的 Skill 整個保留，等連結移除後才清。
+        if let Ok(keep) = collect(
+            "SELECT id || '/' || content_hash FROM skills
+             UNION SELECT id || '/current' FROM skills",
+        ) && let Ok(linked) = collect(
+            "SELECT substr(hash, 6) FROM deployments WHERE kind = 'skill' AND hash LIKE 'link:%'
+             AND substr(hash, 6) NOT IN (SELECT CAST(id AS TEXT) FROM skills)",
+        ) {
+            sweep(self.skill_library(), keep, &linked);
         }
         if let Ok(keep) = collect(
             "SELECT id || '/' || asset_hash FROM mcps WHERE asset_hash IS NOT NULL
              UNION SELECT asset FROM deployments WHERE asset IS NOT NULL",
         ) {
-            sweep(self.data_dir.join("library").join("mcp"), keep);
+            sweep(self.asset_library(), keep, &[]);
         }
     }
 
@@ -281,6 +449,8 @@ impl App {
 
     pub fn skills(&self) -> Result<Vec<Skill>> {
         let conn = self.conn();
+        // 沒處理到的下次再試，不影響列出清單。
+        let _ = self.adopt_edits(&conn);
         let mut statement = conn.prepare(
             "SELECT id, name, description, content_hash, updated_at FROM skills
              ORDER BY name COLLATE NOCASE",
@@ -450,9 +620,14 @@ impl App {
                 id
             }
             None => {
+                // SQLite 會重用刪掉的編號；仍有專案連著舊編號時，連結會變成指向別的 Skill。
                 transaction.execute(
-                    "INSERT INTO skills (name, description, content_hash, updated_at)
-                     VALUES (?1, ?2, ?3, ?4)",
+                    "INSERT INTO skills (id, name, description, content_hash, updated_at)
+                     VALUES (1 + MAX(
+                        (SELECT COALESCE(MAX(id), 0) FROM skills),
+                        (SELECT COALESCE(MAX(CAST(substr(hash, 6) AS INTEGER)), 0)
+                         FROM deployments WHERE kind = 'skill' AND hash LIKE 'link:%')
+                     ), ?1, ?2, ?3, ?4)",
                     params![meta.name, meta.description, hash, now()],
                 )?;
                 transaction.last_insert_rowid()
@@ -460,6 +635,9 @@ impl App {
         };
         move_into(dir, &self.skill_dir(id, &hash))?;
         transaction.commit()?;
+        if files::exists(&self.current_link(id)) {
+            self.point_current(id, &hash)?;
+        }
         Ok((meta.name, status))
     }
 
@@ -502,9 +680,14 @@ impl App {
         }
     }
 
-    pub fn delete_skill(&self, id: i64) -> Result<()> {
+    /// 從庫中刪除，整批一起成功或一起取消。
+    pub fn delete_skills(&self, ids: &[i64]) -> Result<()> {
         let conn = self.conn();
-        conn.execute("DELETE FROM skills WHERE id = ?1", [id])?;
+        let transaction = conn.unchecked_transaction()?;
+        for id in ids {
+            transaction.execute("DELETE FROM skills WHERE id = ?1", [id])?;
+        }
+        transaction.commit()?;
         self.collect_garbage(&conn);
         Ok(())
     }
@@ -639,7 +822,7 @@ impl App {
         find_project(&conn, id)
     }
 
-    pub fn add_project(&self, path: &Path, tools: &[Tool]) -> Result<i64> {
+    pub fn add_project(&self, path: &Path) -> Result<i64> {
         let path = dunce::canonicalize(path).at(path)?;
         git::check_dir(&path)?;
         // 使用者資料夾下的 .claude、.agents 是全域設定，不是專案設定。
@@ -666,36 +849,22 @@ impl App {
         if exists.is_some() {
             return invalid("這個專案已經加入");
         }
-        let transaction = conn.unchecked_transaction()?;
-        transaction.execute(
+        conn.execute(
             "INSERT INTO projects (name, path) VALUES (?1, ?2)",
             params![name, text],
         )?;
-        let id = transaction.last_insert_rowid();
-        write_tools(&transaction, id, tools)?;
-        transaction.commit()?;
-        Ok(id)
+        Ok(conn.last_insert_rowid())
     }
 
-    pub fn update_project(
-        &self,
-        id: i64,
-        name: &str,
-        tools: &[Tool],
-        git_exclude: bool,
-    ) -> Result<()> {
+    pub fn update_project(&self, id: i64, name: &str, git_exclude: bool) -> Result<()> {
         let name = name.trim();
         if name.is_empty() {
             return invalid("專案名稱不可空白");
         }
-        let conn = self.conn();
-        let transaction = conn.unchecked_transaction()?;
-        transaction.execute(
+        self.conn().execute(
             "UPDATE projects SET name = ?2, git_exclude = ?3 WHERE id = ?1 AND is_global = 0",
             params![id, name, git_exclude],
         )?;
-        write_tools(&transaction, id, tools)?;
-        transaction.commit()?;
         Ok(())
     }
 
@@ -707,25 +876,6 @@ impl App {
         }
         conn.execute("DELETE FROM projects WHERE id = ?1", [id])?;
         self.collect_garbage(&conn);
-        Ok(())
-    }
-
-    pub fn set_skill(&self, project_id: i64, choice: SkillChoice, enabled: bool) -> Result<()> {
-        let conn = self.conn();
-        if choice.group == SkillGroup::Antigravity && find_global(&conn)? != Some(project_id) {
-            return invalid("專案內的 Antigravity 與 Codex、Vibe 共用同一個開關");
-        }
-        let sql = if enabled {
-            "INSERT OR IGNORE INTO project_skills (project_id, skill_id, skill_group)
-             VALUES (?1, ?2, ?3)"
-        } else {
-            "DELETE FROM project_skills
-             WHERE project_id = ?1 AND skill_id = ?2 AND skill_group = ?3"
-        };
-        conn.execute(
-            sql,
-            params![project_id, choice.skill_id, choice.group.as_str()],
-        )?;
         Ok(())
     }
 
@@ -848,20 +998,6 @@ fn used_by(conn: &Connection, table: &str, column: &str, id: i64) -> Result<Vec<
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn write_tools(conn: &Connection, project_id: i64, tools: &[Tool]) -> Result<()> {
-    conn.execute(
-        "DELETE FROM project_tools WHERE project_id = ?1",
-        [project_id],
-    )?;
-    for tool in tools {
-        conn.execute(
-            "INSERT OR IGNORE INTO project_tools (project_id, tool) VALUES (?1, ?2)",
-            params![project_id, tool.as_str()],
-        )?;
-    }
-    Ok(())
-}
-
 fn project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
     let path: String = row.get(2)?;
     Ok(Project {
@@ -871,7 +1007,6 @@ fn project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         path,
         git_exclude: row.get(3)?,
         global: row.get(4)?,
-        tools: Vec::new(),
         skills: Vec::new(),
         mcps: Vec::new(),
     })
@@ -883,20 +1018,10 @@ fn load_choices(conn: &Connection, mut project: Project) -> Result<Project> {
         let rows = statement.query_map([project.id], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     };
-    let mut tools = pairs("SELECT 0, tool FROM project_tools WHERE project_id = ?1")?
+    let skills = pairs("SELECT skill_id, agent FROM project_skills WHERE project_id = ?1")?
         .into_iter()
-        .map(|(_, tool)| tool.parse())
-        .collect::<Result<Vec<Tool>>>()?;
-    tools.sort();
-    let skills = pairs("SELECT skill_id, skill_group FROM project_skills WHERE project_id = ?1")?
-        .into_iter()
-        .map(|(skill_id, group)| {
-            Ok(SkillChoice {
-                skill_id,
-                group: group.parse()?,
-            })
-        })
-        .collect::<Result<_>>()?;
+        .map(|(skill_id, agent)| SkillChoice { skill_id, agent })
+        .collect();
     let mcps = pairs("SELECT mcp_id, tool FROM project_mcps WHERE project_id = ?1")?
         .into_iter()
         .map(|(mcp_id, tool)| {
@@ -906,7 +1031,6 @@ fn load_choices(conn: &Connection, mut project: Project) -> Result<Project> {
             })
         })
         .collect::<Result<_>>()?;
-    project.tools = tools;
     project.skills = skills;
     project.mcps = mcps;
     Ok(project)
@@ -973,21 +1097,160 @@ pub(crate) fn find_mcp(conn: &Connection, id: i64) -> Result<(McpInput, Option<S
     }
 }
 
+fn read_setting(conn: &Connection, key: &str) -> Result<Option<u32>> {
+    Ok(conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+            row.get(0)
+        })
+        .optional()?)
+}
+
+fn write_setting(conn: &Connection, key: &str, value: u32) -> Result<()> {
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn read_backups_kept(conn: &Connection) -> Result<u32> {
-    let count = conn
-        .query_row(
-            "SELECT value FROM settings WHERE key = ?1",
-            [BACKUPS_KEPT],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(count.unwrap_or(DEFAULT_BACKUPS_KEPT))
+    Ok(read_setting(conn, BACKUPS_KEPT)?.unwrap_or(DEFAULT_BACKUPS_KEPT))
+}
+
+pub(crate) fn read_link_skills(conn: &Connection) -> Result<bool> {
+    Ok(read_setting(conn, LINK_SKILLS)? == Some(1))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::remote::tests::{archive, skill};
+
+    /// 把目前的表格改回第 3 版的樣子。
+    const TO_THIRD: &str = "
+        DROP TABLE agents; DROP TABLE preset_skills; DROP TABLE presets;
+        DROP TABLE project_skills;
+        CREATE TABLE project_skills (
+            project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            skill_id INTEGER NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
+            skill_group TEXT NOT NULL,
+            PRIMARY KEY (project_id, skill_id, skill_group)
+        );
+        CREATE TABLE project_tools (
+            project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            tool TEXT NOT NULL,
+            PRIMARY KEY (project_id, tool)
+        );
+        PRAGMA user_version = 3;";
+
+    #[test]
+    fn upgrades_third_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let home = root.join("home");
+        let data = root.join("data");
+        let write = |path: PathBuf, text: &str| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        fs::create_dir(&home).unwrap();
+        fs::create_dir(root.join("all")).unwrap();
+        fs::create_dir(root.join("some")).unwrap();
+        let app = App::open(&data, Some(&home)).unwrap();
+        let global = find_global(&app.conn()).unwrap().unwrap();
+        let all = app.add_project(&root.join("all")).unwrap();
+        let some = app.add_project(&root.join("some")).unwrap();
+        write(root.join("src/a/SKILL.md"), &skill("a"));
+        app.import_skills(&root.join("src/a"), false).unwrap();
+        let hash = app.skills().unwrap()[0].content_hash.clone();
+        let mcp = r#"{"name":"m","transport":"stdio","command":"x"}"#;
+        let mcp = app
+            .save_mcp(None, serde_json::from_str(mcp).unwrap())
+            .unwrap();
+        app.conn()
+            .execute_batch(&format!(
+                "{TO_THIRD}
+                 INSERT INTO project_tools SELECT {all}, value FROM json_each(
+                    '[\"claude\",\"codex\",\"antigravity\",\"vibe\"]');
+                 INSERT INTO project_tools SELECT {global}, tool FROM project_tools;
+                 INSERT INTO project_tools VALUES ({some}, 'codex');
+                 INSERT INTO project_skills VALUES
+                    ({all}, 1, 'claude'), ({all}, 1, 'agents'),
+                    ({some}, 1, 'claude'), ({some}, 1, 'agents'),
+                    ({global}, 1, 'agents'), ({global}, 1, 'antigravity');
+                 INSERT INTO project_mcps (project_id, mcp_id, tool) VALUES
+                    ({some}, {mcp}, 'codex'), ({some}, {mcp}, 'vibe');
+                 INSERT INTO deployments (project_id, kind, slot, name, hash, applied_at) VALUES
+                    ({all}, 'skill', 'claude', 'a', '{hash}', 0),
+                    ({all}, 'skill', 'agents', 'a', '{hash}', 0),
+                    ({some}, 'skill', 'agents', 'a', '{hash}', 0),
+                    ({global}, 'skill', 'agents', 'a', '{hash}', 0),
+                    ({global}, 'skill', 'antigravity', 'a', '{hash}', 0),
+                    ({some}, 'mcp', 'codex', 'm', 'x', 0);"
+            ))
+            .unwrap();
+        for path in [
+            "all/.claude/skills",
+            "all/.agents/skills",
+            "some/.agents/skills",
+            "home/.agents/skills",
+            "home/.gemini/config/skills",
+        ] {
+            write(root.join(path).join("a/SKILL.md"), &skill("a"));
+        }
+        drop(app);
+
+        let app = App::open(&data, Some(&home)).unwrap();
+        let agents = |id| {
+            let mut list: Vec<_> = app
+                .project(id)
+                .unwrap()
+                .skills
+                .into_iter()
+                .map(|choice| choice.agent)
+                .collect();
+            list.sort();
+            list
+        };
+        assert_eq!(agents(all), ["antigravity", "claude", "codex", "vibe"]);
+        assert_eq!(agents(some), ["codex"]);
+        assert_eq!(agents(global), ["antigravity", "codex", "vibe"]);
+        assert_eq!(app.project(some).unwrap().mcps.len(), 1);
+
+        // 有 Antigravity 的專案不必搬動任何檔案；其他的列為待套用，不會自動搬。
+        let actions = |id| {
+            let plan = app.plan(id).unwrap();
+            plan.items
+                .into_iter()
+                .filter(|item| item.kind == "skill" && item.action != crate::Action::Unchanged)
+                .map(|item| (item.target, item.action))
+                .collect::<Vec<_>>()
+        };
+        use crate::Action::{Add, Remove};
+        assert!(actions(all).is_empty());
+        let moved = |path: &str, action| (path.to_owned(), action);
+        assert_eq!(
+            actions(some),
+            [
+                moved(".agents/skills/a", Remove),
+                moved(".codex/skills/a", Add)
+            ]
+        );
+        assert_eq!(
+            actions(global),
+            [
+                moved(".agents/skills/a", Remove),
+                moved(".codex/skills/a", Add),
+                moved(".vibe/skills/a", Add)
+            ]
+        );
+        // 舊位置這次就會移除，不必提醒重複。
+        let plan = app.plan(global).unwrap();
+        assert!(plan.items.iter().all(|item| item.note.is_none()));
+        app.apply(global, &Default::default()).unwrap();
+        assert!(home.join(".codex/skills/a").is_dir() && !home.join(".agents/skills/a").exists());
+    }
 
     #[test]
     fn upgrades_first_version() {
@@ -998,13 +1261,13 @@ mod tests {
         fs::create_dir(&project).unwrap();
         let data = temp.path().join("data");
         let app = App::open(&data, None).unwrap();
-        app.add_project(&project, Tool::ALL).unwrap();
+        app.add_project(&project).unwrap();
         app.conn()
-            .execute_batch(
-                "ALTER TABLE projects DROP COLUMN is_global;
+            .execute_batch(&format!(
+                "{TO_THIRD} ALTER TABLE projects DROP COLUMN is_global;
                  ALTER TABLE project_mcps DROP COLUMN extra;
-                 DROP TABLE settings; PRAGMA user_version = 1;",
-            )
+                 DROP TABLE settings; PRAGMA user_version = 1;"
+            ))
             .unwrap();
         drop(app);
 
@@ -1016,7 +1279,6 @@ mod tests {
                 .map(|item| (item.name.as_str(), item.global))
                 .collect();
             assert_eq!(names, [("全域", true), ("project", false)]);
-            assert_eq!(projects[0].tools, Tool::ALL);
             assert_eq!(app.backups_kept().unwrap(), 20);
         }
     }
@@ -1026,7 +1288,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let app = App::open(temp.path(), None).unwrap();
         app.conn()
-            .execute_batch("DROP TABLE settings; PRAGMA user_version = 2;")
+            .execute_batch(&format!(
+                "{TO_THIRD} DROP TABLE settings; PRAGMA user_version = 2;"
+            ))
             .unwrap();
         drop(app);
 

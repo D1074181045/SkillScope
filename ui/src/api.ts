@@ -1,18 +1,42 @@
 import { invoke } from "@tauri-apps/api/core";
 
 export type Tool = "claude" | "codex" | "antigravity" | "vibe";
-export type SkillGroup = "claude" | "agents" | "antigravity";
 export type ItemStatus = "new" | "same" | "differs" | "invalid";
 export type Transport = "stdio" | "http" | "sse";
 
-export const TOOLS: { id: Tool; label: string }[] = [
-  { id: "claude", label: "Claude Code" },
-  { id: "codex", label: "Codex" },
-  { id: "antigravity", label: "Antigravity" },
-  { id: "vibe", label: "Vibe" },
-];
+export interface Agent {
+  key: string;
+  name: string;
+  global_dir: string | null;
+  project_dir: string | null;
+  custom: boolean;
+  overridden: boolean;
+  detected: boolean;
+  visible: boolean;
+  mcp: boolean;
+  /** 會讀的所有資料夾，含自己的。 */
+  global_reads: string[];
+  project_reads: string[];
+}
 
-export const toolLabel = (id: string) => TOOLS.find((tool) => tool.id === id)?.label ?? id;
+export interface AgentInput {
+  name: string;
+  global_dir: string;
+  project_dir: string;
+}
+
+export const agentName = (agents: Agent[], key: string) => agents.find((agent) => agent.key === key)?.name ?? key;
+
+export const agentDir = (agent: Agent, global: boolean) => (global ? agent.global_dir : agent.project_dir);
+
+export const agentReads = (agent: Agent, global: boolean) => (global ? agent.global_reads : agent.project_reads);
+
+/** 說明項目在哪裡：MCP 是工具名稱，Skill 是使用該資料夾的 Agent。 */
+export function slotLabel(agents: Agent[], item: { kind: "skill" | "mcp"; slot: string }, global: boolean) {
+  if (item.kind === "mcp") return `MCP · ${agentName(agents, item.slot)}`;
+  const names = agents.filter((agent) => agent.visible && agentDir(agent, global) === item.slot).map((agent) => agent.name);
+  return `Skill · ${item.slot === ".agents/skills" ? "共用資料夾" : names.join("、") || "其他位置"}`;
+}
 
 export interface Skill {
   id: number;
@@ -48,7 +72,7 @@ export interface RepoScan {
   skills: RepoSkill[];
 }
 
-/** 尚未由 SkillScope 管理的全域項目。 */
+/** 全域或專案中尚未由 SkillScope 管理的項目。 */
 export interface GlobalItem {
   key: string;
   kind: "skill" | "mcp";
@@ -89,7 +113,7 @@ export interface Mcp extends McpInput {
 
 export interface SkillChoice {
   skill_id: number;
-  group: SkillGroup;
+  agent: string;
 }
 
 export interface McpChoice {
@@ -105,7 +129,6 @@ export interface Project {
   path: string;
   exists: boolean;
   git_exclude: boolean;
-  tools: Tool[];
   skills: SkillChoice[];
   mcps: McpChoice[];
 }
@@ -120,6 +143,7 @@ export interface PlanItem {
   target: string;
   action: Action;
   conflict: "foreign" | "modified" | "modified_removal" | null;
+  linked: boolean;
   note: string | null;
 }
 
@@ -149,6 +173,25 @@ export interface ApplyReport {
   errors: FileError[];
 }
 
+export interface SkillChange {
+  skills: number[];
+  agents: string[];
+  enabled: boolean;
+  resolutions: Record<string, Resolution>;
+}
+
+export interface SkillChangeReport {
+  /** 需要使用者決定的項目；有任何一項時，這次沒有做任何變更。 */
+  conflicts: PlanItem[];
+  report: ApplyReport;
+}
+
+export interface Preset {
+  id: number;
+  name: string;
+  skills: number[];
+}
+
 export interface BackupInfo {
   id: string;
   created_at: number;
@@ -173,10 +216,6 @@ export interface BackupDetail {
   git_unknown: boolean;
 }
 
-/** 工具讀取哪一組 Skill：專案內三個工具共用，全域的 Antigravity 則分開。 */
-export const skillGroup = (tool: Tool, global: boolean): SkillGroup =>
-  tool === "claude" ? "claude" : global && tool === "antigravity" ? "antigravity" : "agents";
-
 export const api = {
   skills: () => invoke<Skill[]>("list_skills"),
   importSkills: (path: string, overwrite: boolean) =>
@@ -187,7 +226,7 @@ export const api = {
   closeRepo: () => invoke<void>("close_repo"),
   skillFiles: (id: number) => invoke<SkillFile[]>("skill_files", { id }),
   readSkillFile: (id: number, path: string) => invoke<string>("read_skill_file", { id, path }),
-  deleteSkill: (id: number) => invoke<void>("delete_skill", { id }),
+  deleteSkills: (ids: number[]) => invoke<void>("delete_skills", { ids }),
 
   mcps: () => invoke<Mcp[]>("list_mcps"),
   parseMcp: (text: string) => invoke<McpInput[]>("parse_mcp", { text }),
@@ -197,22 +236,33 @@ export const api = {
   deleteMcp: (id: number) => invoke<void>("delete_mcp", { id }),
 
   projects: () => invoke<Project[]>("list_projects"),
-  addProject: (path: string, tools: Tool[]) => invoke<number>("add_project", { path, tools }),
+  addProject: (path: string) => invoke<number>("add_project", { path }),
   updateProject: (project: Project) =>
     invoke<void>("update_project", {
       id: project.id,
       name: project.name,
-      tools: project.tools,
       gitExclude: project.git_exclude,
     }),
   deleteProject: (id: number) => invoke<void>("delete_project", { id }),
-  setSkill: (projectId: number, choice: SkillChoice, enabled: boolean) =>
-    invoke<void>("set_skill", { projectId, choice, enabled }),
+  setSkills: (projectId: number, change: SkillChange) =>
+    invoke<SkillChangeReport>("set_skills", { projectId, change }),
   setMcp: (projectId: number, choice: McpChoice, enabled: boolean) =>
     invoke<void>("set_mcp", { projectId, choice, enabled }),
 
-  scanGlobal: () => invoke<GlobalItem[]>("scan_global"),
-  collectGlobal: (keys: string[]) => invoke<ImportOutcome[]>("collect_global", { keys }),
+  scanUnmanaged: (projectId: number) => invoke<GlobalItem[]>("scan_unmanaged", { projectId }),
+  collect: (projectId: number, keys: string[]) => invoke<ImportOutcome[]>("collect", { projectId, keys }),
+
+  agents: () => invoke<Agent[]>("list_agents"),
+  saveAgent: (key: string | null, input: AgentInput) => invoke<string>("save_agent", { key, input }),
+  showAgent: (key: string, visible: boolean) => invoke<void>("show_agent", { key, visible }),
+  deleteAgent: (key: string) => invoke<void>("delete_agent", { key }),
+
+  presets: () => invoke<Preset[]>("list_presets"),
+  savePreset: (id: number | null, name: string, skills: number[]) => invoke<number>("save_preset", { id, name, skills }),
+  deletePreset: (id: number) => invoke<void>("delete_preset", { id }),
+
+  linkSkills: () => invoke<boolean>("link_skills"),
+  setLinkSkills: (link: boolean) => invoke<void>("set_link_skills", { link }),
 
   backupsKept: () => invoke<number>("backups_kept"),
   setBackupsKept: (count: number) => invoke<void>("set_backups_kept", { count }),

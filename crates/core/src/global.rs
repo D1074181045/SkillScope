@@ -1,4 +1,4 @@
-//! 把使用者資料夾中現有的全域 Skill 與 MCP 收進庫中，並接手管理。
+//! 把全域或專案中現有的 Skill 與 MCP 收進庫中，並接手管理。
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -8,13 +8,14 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::agent::{self, SHARED};
 use crate::apply::{self, Key, Slot};
 use crate::config::{self, ConfigFile};
 use crate::files::{self, SKILL_LIMITS};
 use crate::import::{self, ImportOutcome, ImportStatus};
 use crate::model::*;
 use crate::store::{self, App};
-use crate::{Result, invalid};
+use crate::{IoContext, Result, invalid};
 
 /// 待匯入的項目與庫中內容的關係。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -35,7 +36,7 @@ pub struct GlobalItem {
     pub kind: &'static str,
     pub name: String,
     pub description: String,
-    /// 所在位置，相對於使用者資料夾。
+    /// 所在位置，相對於專案或使用者資料夾。
     pub location: String,
     pub status: ItemStatus,
     /// 相同代表內容相同，可以一起收進庫中。
@@ -48,22 +49,24 @@ pub struct GlobalItem {
 struct Found {
     item: GlobalItem,
     key: Option<Key>,
+    /// 接手後要開啟的 Agent。
+    agents: Vec<String>,
     /// 設定，以及 SkillScope 不管理的其他欄位。
     mcp: Option<(McpInput, Map<String, Value>)>,
 }
 
 impl App {
-    /// 列出尚未由 SkillScope 管理的全域項目，只包含有勾選的工具。
-    pub fn scan_global(&self) -> Result<Vec<GlobalItem>> {
+    /// 列出全域或專案中尚未由 SkillScope 管理的項目，只包含有顯示的 Agent。
+    pub fn scan_unmanaged(&self, project_id: i64) -> Result<Vec<GlobalItem>> {
         let conn = self.conn();
-        let found = self.find_unmanaged(&conn, &global_project(&conn)?)?;
+        let found = self.find_unmanaged(&conn, &store::find_project(&conn, project_id)?)?;
         Ok(found.into_iter().map(|found| found.item).collect())
     }
 
     /// 收進庫中；選取即代表同意覆蓋庫中同名的項目。
-    pub fn collect_global(&self, keys: &[String]) -> Result<Vec<ImportOutcome>> {
+    pub fn collect(&self, project_id: i64, keys: &[String]) -> Result<Vec<ImportOutcome>> {
         let conn = self.conn();
-        let project = global_project(&conn)?;
+        let project = store::find_project(&conn, project_id)?;
         let mut found: HashMap<String, Found> = self
             .find_unmanaged(&conn, &project)?
             .into_iter()
@@ -74,7 +77,7 @@ impl App {
         let mut contents = BTreeMap::new();
         for key in keys {
             let Some(found) = found.remove(key) else {
-                return invalid("全域項目已經改變，請重新整理後再選");
+                return invalid("這些項目已經改變，請重新整理後再選");
             };
             let item = &found.item;
             let name = (item.kind, item.name.to_lowercase());
@@ -87,7 +90,7 @@ impl App {
             .into_iter()
             .map(|found| {
                 let name = found.item.name.clone();
-                let (status, message) = match self.collect(&conn, &project, found) {
+                let (status, message) = match self.collect_one(&conn, &project, found) {
                     Ok(status) => (status, None),
                     Err(error) => (ImportStatus::Failed, Some(error.to_string())),
                 };
@@ -102,8 +105,18 @@ impl App {
         Ok(outcomes)
     }
 
-    fn collect(&self, conn: &Connection, project: &Project, found: Found) -> Result<ImportStatus> {
-        let Found { item, key, mcp } = found;
+    fn collect_one(
+        &self,
+        conn: &Connection,
+        project: &Project,
+        found: Found,
+    ) -> Result<ImportStatus> {
+        let Found {
+            item,
+            key,
+            agents,
+            mcp,
+        } = found;
         let status = match item.status {
             ItemStatus::New => ImportStatus::Added,
             ItemStatus::Differs => ImportStatus::Updated,
@@ -114,11 +127,11 @@ impl App {
             let source = Path::new(&project.path).join(&item.location);
             import::stage(&source, staging.path(), SKILL_LIMITS)?;
             self.import_skill(conn, staging.path(), true)?;
-            if let Some((Slot::Skill(group), _)) = &key {
+            for agent in agents {
                 conn.execute(
-                    "INSERT OR IGNORE INTO project_skills (project_id, skill_id, skill_group)
+                    "INSERT OR IGNORE INTO project_skills (project_id, skill_id, agent)
                      SELECT ?1, id, ?3 FROM skills WHERE name = ?2",
-                    params![project.id, item.name, group.as_str()],
+                    params![project.id, item.name, agent],
                 )?;
             }
             return self.take_over(conn, project, key, &item, status);
@@ -166,25 +179,22 @@ impl App {
     fn find_unmanaged(&self, conn: &Connection, project: &Project) -> Result<Vec<Found>> {
         let records = apply::read_records(conn, project.id)?;
         let mut found = Vec::new();
-        let uses = |group: SkillGroup| {
-            project
-                .tools
-                .iter()
-                .any(|tool| tool.skill_group(true) == group)
-        };
-        for &group in SkillGroup::ALL {
-            if uses(group) {
-                self.find_skills(conn, project, group.dir(), Some(group), &mut found)?;
+        let mut agents = agent::read_agents(conn, self.home())?;
+        agents.retain(|agent| agent.visible);
+        // 沒有 Agent 會寫入共用資料夾時，其中的內容只提供複製進庫。
+        let mut dirs = BTreeMap::from([(SHARED, Vec::new())]);
+        for agent in &agents {
+            if let Some(dir) = agent.dir(project.global) {
+                dirs.entry(dir).or_default().push(agent.key.clone());
             }
         }
-        // 這兩個位置不由 SkillScope 寫入，只提供複製進庫。
-        for (tool, dir) in [(Tool::Codex, ".codex/skills"), (Tool::Vibe, ".vibe/skills")] {
-            if project.tools.contains(&tool) {
-                self.find_skills(conn, project, dir, None, &mut found)?;
-            }
+        for (dir, owners) in dirs {
+            self.find_skills(conn, project, dir, &owners, &records, &mut found)?;
         }
-        for &tool in &project.tools {
-            self.find_mcps(conn, project, tool, &mut found)?;
+        for &tool in Tool::ALL {
+            if agents.iter().any(|agent| agent.key == tool.as_str()) {
+                self.find_mcps(conn, project, tool, &mut found)?;
+            }
         }
         found.retain(|found| {
             found
@@ -200,7 +210,8 @@ impl App {
         conn: &Connection,
         project: &Project,
         dir: &str,
-        group: Option<SkillGroup>,
+        owners: &[String],
+        records: &BTreeMap<Key, String>,
         found: &mut Vec<Found>,
     ) -> Result<()> {
         let mut folders: Vec<_> = fs::read_dir(Path::new(&project.path).join(dir))
@@ -216,15 +227,17 @@ impl App {
             let location = format!("{dir}/{folder}");
             let path = Path::new(&project.path).join(&location);
             let link = fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_symlink());
-            if !path.join("SKILL.md").is_file() {
+            let key = (Slot::Skill(dir.to_owned()), folder.clone());
+            if !path.join("SKILL.md").is_file()
+                || records.contains_key(&key)
+                || self.linked_skill(&path).is_some()
+            {
                 continue;
             }
-            let detail = if link {
-                invalid("這是連結，不處理")
-            } else {
-                import::read_skill_meta(&path)
-                    .and_then(|meta| Ok((meta, files::hash_dir(&path)?.unwrap_or_default())))
-            };
+            let detail = import::read_skill_meta(&path).and_then(|meta| {
+                let real = dunce::canonicalize(&path).at(&path)?;
+                Ok((meta, files::hash_dir(&real)?.unwrap_or_default()))
+            });
             let (meta, hash) = match detail {
                 Ok(detail) => detail,
                 Err(error) => {
@@ -240,9 +253,15 @@ impl App {
                 )
                 .optional()?;
             let renamed = meta.name != folder;
-            let key = group
-                .filter(|_| !renamed)
-                .map(|group| (Slot::Skill(group), meta.name.clone()));
+            // 連結多半由其他程式管理，接手會讓兩邊互相覆蓋。
+            let takeover = !renamed && !link && !owners.is_empty();
+            let message = if link {
+                Some("這是連結，可能由其他程式管理，只複製進庫")
+            } else if renamed {
+                Some("資料夾名稱與 Skill 名稱不同，只複製進庫")
+            } else {
+                None
+            };
             found.push(Found {
                 item: GlobalItem {
                     key: format!("skill:{location}:{hash}"),
@@ -256,10 +275,11 @@ impl App {
                         Some(_) => ItemStatus::Differs,
                     },
                     content: hash,
-                    takeover: key.is_some(),
-                    message: renamed.then(|| "資料夾名稱與 Skill 名稱不同，只複製進庫".to_owned()),
+                    takeover,
+                    message: message.map(str::to_owned),
                 },
-                key,
+                key: takeover.then_some(key),
+                agents: owners.iter().filter(|_| takeover).cloned().collect(),
                 mcp: None,
             });
         }
@@ -273,7 +293,7 @@ impl App {
         tool: Tool,
         found: &mut Vec<Found>,
     ) -> Result<()> {
-        let location = config::config_path(tool, true);
+        let location = config::config_path(tool, project.global);
         let parsed = files::read_optional(&Path::new(&project.path).join(location))
             .and_then(|text| ConfigFile::parse(tool, text.as_deref().unwrap_or("")));
         let file = match parsed {
@@ -353,17 +373,11 @@ impl App {
                     }),
                 },
                 key: Some((Slot::Mcp(tool), input.name.clone())),
+                agents: Vec::new(),
                 mcp: Some((input, extra)),
             });
         }
         Ok(())
-    }
-}
-
-fn global_project(conn: &Connection) -> Result<Project> {
-    match store::find_global(conn)? {
-        Some(id) => store::find_project(conn, id),
-        None => invalid("找不到使用者資料夾"),
     }
 }
 
@@ -381,6 +395,7 @@ fn unusable(kind: &'static str, name: String, location: String, message: String)
             message: Some(message),
         },
         key: None,
+        agents: Vec::new(),
         mcp: None,
     }
 }

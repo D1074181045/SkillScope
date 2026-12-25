@@ -24,7 +24,7 @@ impl Env {
         let home = root.join("home");
         fs::create_dir(&home).unwrap();
         let app = App::open(&root.join("data"), Some(&home)).unwrap();
-        let id = app.add_project(&project, Tool::ALL).unwrap();
+        let id = app.add_project(&project).unwrap();
         Self {
             _temp: temp,
             app,
@@ -52,10 +52,40 @@ impl Env {
             .id
     }
 
-    fn enable_skill(&self, skill_id: i64, group: SkillGroup, on: bool) {
-        self.app
-            .set_skill(self.id, SkillChoice { skill_id, group }, on)
-            .unwrap();
+    fn change(
+        &self,
+        project: i64,
+        skills: &[i64],
+        agents: &[&str],
+        enabled: bool,
+        resolutions: &[(&str, Resolution)],
+    ) -> SkillChangeReport {
+        let change = SkillChange {
+            skills: skills.to_vec(),
+            agents: agents.iter().map(|&key| key.to_owned()).collect(),
+            enabled,
+            resolutions: resolutions
+                .iter()
+                .map(|&(key, choice)| (key.to_owned(), choice))
+                .collect(),
+        };
+        self.app.set_skills(project, &change).unwrap()
+    }
+
+    /// 開關 Skill；預期沒有衝突也沒有錯誤。
+    fn enable_skill(&self, skill: i64, agent: &str, on: bool) {
+        let result = self.change(self.id, &[skill], &[agent], on, &[]);
+        assert!(
+            result.conflicts.is_empty() && result.report.errors.is_empty(),
+            "{result:?}"
+        );
+    }
+
+    fn agents_of(&self, project: i64) -> Vec<String> {
+        let project = self.app.project(project).unwrap();
+        let mut agents: Vec<_> = project.skills.into_iter().map(|item| item.agent).collect();
+        agents.sort();
+        agents
     }
 
     fn enable_mcp(&self, mcp_id: i64, tools: &[Tool], on: bool) {
@@ -155,15 +185,15 @@ fn full_cycle_leaves_nothing_behind() {
     let skill = env.skill("demo", "v1");
     let local = env.app.save_mcp(None, stdio("local")).unwrap();
     let remote = env.app.save_mcp(None, http("remote")).unwrap();
-    env.enable_skill(skill, SkillGroup::Claude, true);
-    env.enable_skill(skill, SkillGroup::Agents, true);
+    env.enable_skill(skill, "claude", true);
+    env.enable_skill(skill, "antigravity", true);
     env.enable_mcp(local, Tool::ALL, true);
     env.enable_mcp(remote, Tool::ALL, true);
 
     let report = env.apply();
     assert_eq!(
         (report.changed, report.skipped, report.errors.len()),
-        (10, 0, 0)
+        (8, 0, 0)
     );
     assert_eq!(env.read(".claude/skills/demo/scripts/run.py"), "print(1)");
     assert!(env.has(".agents/skills/demo/SKILL.md"));
@@ -257,19 +287,20 @@ fn foreign_items_need_consent() {
     );
     let skill = env.skill("demo", "v1");
     let mcp = env.app.save_mcp(None, stdio("local")).unwrap();
-    env.enable_skill(skill, SkillGroup::Claude, true);
     env.enable_mcp(mcp, &[Tool::Claude], true);
-
-    assert!(
-        env.actions()
-            .iter()
-            .all(|(_, _, conflict)| *conflict == Some(Conflict::Foreign))
-    );
-    assert_eq!(env.apply().skipped, 2);
+    let result = env.change(env.id, &[skill], &["claude", "codex"], true, &[]);
+    assert_eq!(result.conflicts.len(), 1, "{result:?}");
+    assert_eq!(result.conflicts[0].conflict, Some(Conflict::Foreign));
+    // 有衝突時整批都不動，開關也維持原狀。
+    assert!(env.agents_of(env.id).is_empty() && !env.has(".codex"));
+    assert_eq!(env.actions()[0].2, Some(Conflict::Foreign));
+    assert_eq!(env.apply().skipped, 1);
     assert_eq!(env.read(".claude/skills/demo/SKILL.md"), "使用者自己的");
     assert!(env.read(".mcp.json").contains("mine"));
 
-    env.resolve("skill:claude:demo", Resolution::Overwrite);
+    let overwrite = [("skill:.claude/skills:demo", Resolution::Overwrite)];
+    let result = env.change(env.id, &[skill], &["claude"], true, &overwrite);
+    assert_eq!((result.report.changed, result.conflicts.len()), (1, 0));
     assert!(env.read(".claude/skills/demo/SKILL.md").contains("v1"));
     let backups = env.root.join("data/backups").join(env.id.to_string());
     let backup = fs::read_dir(backups)
@@ -286,7 +317,7 @@ fn foreign_items_need_consent() {
 fn modified_items_need_consent() {
     let env = Env::new();
     let skill = env.skill("demo", "v1");
-    env.enable_skill(skill, SkillGroup::Claude, true);
+    env.enable_skill(skill, "claude", true);
     env.apply();
 
     // 庫中更新、專案未改：直接更新。
@@ -305,10 +336,17 @@ fn modified_items_need_consent() {
     assert_eq!(env.apply().skipped, 1);
 
     // 取消啟用也不會直接刪掉改過的內容；可選擇保留並停止管理。
-    env.enable_skill(skill, SkillGroup::Claude, false);
-    assert_eq!(env.actions()[0].2, Some(Conflict::ModifiedRemoval));
-    assert_eq!(env.apply().skipped, 1);
-    env.resolve("skill:claude:demo", Resolution::Release);
+    let result = env.change(env.id, &[skill], &["claude"], false, &[]);
+    assert_eq!(
+        result.conflicts[0].conflict,
+        Some(Conflict::ModifiedRemoval)
+    );
+    assert_eq!(env.agents_of(env.id), ["claude"]);
+    // 其他位置的衝突不影響這次的開關。
+    env.enable_skill(skill, "codex", true);
+    env.enable_skill(skill, "codex", false);
+    let release = [("skill:.claude/skills:demo", Resolution::Release)];
+    env.change(env.id, &[skill], &["claude"], false, &release);
     assert_eq!(env.read(".claude/skills/demo/SKILL.md"), "手動修改");
     assert!(env.actions().is_empty());
 }
@@ -317,11 +355,9 @@ fn modified_items_need_consent() {
 fn removed_skill_is_moved_to_backup() {
     let env = Env::new();
     let skill = env.skill("demo", "v1");
-    env.enable_skill(skill, SkillGroup::Claude, true);
-    env.apply();
-    env.enable_skill(skill, SkillGroup::Claude, false);
-    assert_eq!(env.apply().changed, 1);
-    assert!(!env.has(".claude"));
+    env.enable_skill(skill, "claude", true);
+    env.enable_skill(skill, "claude", false);
+    assert!(!env.has(".claude") && env.actions().is_empty());
 
     let backups = env.root.join("data/backups").join(env.id.to_string());
     let backup = fs::read_dir(backups).unwrap().next().unwrap().unwrap();
@@ -342,10 +378,8 @@ fn backups_are_pruned_gradually_to_the_chosen_count() {
     let skill = env.skill("demo", "v1");
     let mut counts = Vec::new();
     for _ in 0..4 {
-        env.enable_skill(skill, SkillGroup::Claude, true);
-        env.apply();
-        env.enable_skill(skill, SkillGroup::Claude, false);
-        env.apply();
+        env.enable_skill(skill, "claude", true);
+        env.enable_skill(skill, "claude", false);
         counts.push(fs::read_dir(&backups).unwrap().count());
     }
     assert_eq!(counts, [5, 4, 3, 3]);
@@ -364,8 +398,10 @@ fn keys(env: &Env, id: i64, backup: &str) -> Vec<(String, BackupStatus)> {
 #[test]
 fn restores_selected_items_from_backup() {
     let env = Env::new();
-    let skill = "skill:claude:demo".to_owned();
+    let skill = "skill:.claude/skills:demo".to_owned();
     let mine = "mcp:claude:local".to_owned();
+    let id = env.skill("demo", "v1");
+    env.enable_skill(id, "claude", true);
     write(
         &env.project.join(".claude/skills/demo/SKILL.md"),
         "使用者自己的",
@@ -374,9 +410,7 @@ fn restores_selected_items_from_backup() {
         &env.project.join(".mcp.json"),
         r#"{"other":1,"mcpServers":{"local":{"command":"mine"},"keep":{"command":"k"}}}"#,
     );
-    let id = env.skill("demo", "v1");
     let mcp = env.app.save_mcp(None, stdio("local")).unwrap();
-    env.enable_skill(id, SkillGroup::Claude, true);
     env.enable_mcp(mcp, &[Tool::Claude], true);
     let options = ApplyOptions {
         resolutions: [
@@ -444,7 +478,7 @@ fn restoring_never_prunes_its_own_source() {
     let env = Env::new();
     for name in ["one", "two"] {
         let id = env.skill(name, "v1");
-        env.enable_skill(id, SkillGroup::Claude, true);
+        env.enable_skill(id, "claude", true);
     }
     env.apply();
     for name in ["one", "two"] {
@@ -453,7 +487,10 @@ fn restoring_never_prunes_its_own_source() {
     env.apply();
     env.app.set_backups_kept(1).unwrap();
     let backup = env.app.backups(env.id).unwrap()[0].id.clone();
-    let chosen = ["skill:claude:one".to_owned(), "skill:claude:two".to_owned()];
+    let chosen = [
+        "skill:.claude/skills:one".to_owned(),
+        "skill:.claude/skills:two".to_owned(),
+    ];
     let report = env.app.restore(env.id, &backup, &chosen, false).unwrap();
     assert_eq!((report.changed, report.errors.len()), (2, 0), "{report:?}");
     for name in ["one", "two"] {
@@ -555,7 +592,7 @@ fn locked_skill_is_left_whole() {
 
     let env = Env::new();
     let skill = env.skill("demo", "v1");
-    env.enable_skill(skill, SkillGroup::Claude, true);
+    env.enable_skill(skill, "claude", true);
     env.apply();
     let dir = env.project.join(".claude/skills/demo");
     let files = || {
@@ -570,8 +607,8 @@ fn locked_skill_is_left_whole() {
         .share_mode(FILE_SHARE_READ)
         .open(dir.join("SKILL.md"))
         .unwrap();
-    env.enable_skill(skill, SkillGroup::Claude, false);
-    assert_eq!(env.apply().errors.len(), 1);
+    let result = env.change(env.id, &[skill], &["claude"], false, &[]);
+    assert_eq!(result.report.errors.len(), 1);
     assert_eq!(files(), before);
 
     drop(lock);
@@ -584,7 +621,7 @@ fn locked_skill_is_left_whole() {
 fn python_cache_is_not_a_modification() {
     let env = Env::new();
     let skill = env.skill("demo", "v1");
-    env.enable_skill(skill, SkillGroup::Claude, true);
+    env.enable_skill(skill, "claude", true);
     env.apply();
     write(
         &env.project
@@ -599,10 +636,10 @@ fn deleting_from_library_removes_from_project() {
     let env = Env::new();
     let skill = env.skill("demo", "v1");
     let mcp = env.app.save_mcp(None, stdio("old-name")).unwrap();
-    env.enable_skill(skill, SkillGroup::Agents, true);
+    env.enable_skill(skill, "antigravity", true);
     env.enable_mcp(mcp, &[Tool::Codex], true);
     env.apply();
-    env.app.delete_skill(skill).unwrap();
+    env.app.delete_skills(&[skill]).unwrap();
     env.app.save_mcp(Some(mcp), stdio("new-name")).unwrap();
     env.apply();
     assert!(!env.has(".agents"));
@@ -667,7 +704,7 @@ fn git_exclude_and_tracked_secrets() {
     write(&exclude, "# 使用者內容\nkeep.txt\n");
     let skill = env.skill("demo", "v1");
     let mcp = env.app.save_mcp(None, stdio("local")).unwrap();
-    env.enable_skill(skill, SkillGroup::Claude, true);
+    env.enable_skill(skill, "claude", true);
     env.enable_mcp(mcp, Tool::ALL, true);
     env.apply();
     assert_eq!(env.git(&["status", "--porcelain"]), "");
@@ -677,9 +714,7 @@ fn git_exclude_and_tracked_secrets() {
             .starts_with("# 使用者內容\nkeep.txt\n")
     );
 
-    env.app
-        .update_project(env.id, "p", Tool::ALL, false)
-        .unwrap();
+    env.app.update_project(env.id, "p", false).unwrap();
     env.apply();
     assert_eq!(
         fs::read_to_string(&exclude).unwrap(),
@@ -701,16 +736,194 @@ fn git_exclude_and_tracked_secrets() {
 }
 
 #[test]
-fn unselected_tool_is_ignored() {
+fn shared_folder_replaces_separate_copies() {
     let env = Env::new();
     let skill = env.skill("demo", "v1");
-    env.enable_skill(skill, SkillGroup::Claude, true);
-    env.enable_skill(skill, SkillGroup::Agents, true);
-    env.app
-        .update_project(env.id, "p", &[Tool::Vibe], true)
-        .unwrap();
+    let result = env.change(
+        env.id,
+        &[skill],
+        &["claude", "codex", "vibe", "omp"],
+        true,
+        &[],
+    );
+    assert_eq!(result.report.changed, 4);
+    for dir in [".claude", ".codex", ".vibe", ".omp"] {
+        assert!(env.has(&format!("{dir}/skills/demo/SKILL.md")), "{dir}");
+    }
+
+    // Antigravity 只讀共用資料夾，其他 Agent 也讀得到，所以不再各放一份。
+    env.enable_skill(skill, "antigravity", true);
+    assert!(env.has(".agents/skills/demo") && env.has(".claude/skills/demo"));
+    assert!(!env.has(".codex") && !env.has(".vibe") && !env.has(".omp"));
+    env.enable_skill(skill, "antigravity", false);
+    assert!(!env.has(".agents") && env.has(".codex/skills/demo") && env.has(".omp/skills/demo"));
+    assert_eq!(env.agents_of(env.id), ["claude", "codex", "omp", "vibe"]);
+}
+
+#[test]
+fn custom_agents_and_folder_changes() {
+    let env = Env::new();
+    let input = |name: &str, global: &str, project: &str| AgentInput {
+        name: name.into(),
+        global_dir: global.into(),
+        project_dir: project.into(),
+    };
+    let save = |key, item| env.app.save_agent(key, &item);
+    let key = save(None, input("我的", "", ".mine/skills")).unwrap();
+    assert!(save(None, input("我的", "", ".x")).is_err());
+    assert!(save(None, input("空的", "", "")).is_err());
+    assert!(save(None, input("跳出", "", "../x")).is_err());
+
+    let skill = env.skill("demo", "v1");
+    env.enable_skill(skill, &key, true);
+    assert!(env.has(".mine/skills/demo/SKILL.md"));
+    let global = SkillChange {
+        skills: vec![skill],
+        agents: vec![key.clone()],
+        enabled: true,
+        resolutions: Default::default(),
+    };
+    assert!(env.app.set_skills(env.global().id, &global).is_err());
+
+    // 改資料夾後，舊位置仍由紀錄找得到，套用時一併清理。
+    save(Some(&key), input("我的", "", ".moved/skills")).unwrap();
+    let actions: Vec<_> = env.actions().into_iter().map(|item| item.1).collect();
+    assert_eq!(actions, [Action::Remove, Action::Add]);
     env.apply();
-    assert!(!env.has(".claude") && env.has(".agents/skills/demo"));
+    assert!(!env.has(".mine") && env.has(".moved/skills/demo/SKILL.md"));
+    let backup = &env.app.backups(env.id).unwrap()[0];
+    assert_eq!(backup.skills, ["demo"]);
+
+    assert!(env.app.delete_agent(&key).is_err());
+    assert!(env.app.delete_agent("claude").is_err());
+    env.enable_skill(skill, &key, false);
+    env.app.delete_agent(&key).unwrap();
+
+    save(Some("codex"), input("", "", ".other/skills")).unwrap();
+    env.enable_skill(skill, "codex", true);
+    assert!(env.has(".other/skills/demo"));
+    save(Some("codex"), input("", "", "")).unwrap();
+    env.apply();
+    assert!(env.has(".codex/skills/demo") && !env.has(".other"));
+}
+
+#[test]
+fn linked_skills_follow_the_library() {
+    let env = Env::new();
+    let is_link = |path: &str| {
+        fs::symlink_metadata(env.project.join(path)).is_ok_and(|meta| meta.is_symlink())
+    };
+    env.git(&["init", "-q"]);
+    env.app.set_link_skills(true).unwrap();
+    let skill = env.skill("demo", "v1");
+    env.change(env.id, &[skill], &["claude", "codex"], true, &[]);
+    assert!(is_link(".claude/skills/demo") && is_link(".codex/skills/demo"));
+    assert_eq!(env.git(&["status", "--porcelain"]), "");
+
+    // 庫中更新後立即生效，不需套用。
+    env.skill("demo", "v2");
+    assert!(env.read(".claude/skills/demo/SKILL.md").contains("v2"));
+    let unchanged = || {
+        env.actions()
+            .iter()
+            .all(|(_, action, _)| *action == Action::Unchanged)
+    };
+    assert!(unchanged());
+
+    // 透過連結修改就是修改庫中的內容。
+    let text = env.read(".claude/skills/demo/SKILL.md") + "手動修改";
+    write(&env.project.join(".claude/skills/demo/SKILL.md"), &text);
+    let old = env.app.skills().unwrap()[0].content_hash.clone();
+    assert_eq!(env.app.read_skill_file(skill, "SKILL.md").unwrap(), text);
+    let library = env.root.join("data/library/skills").join(skill.to_string());
+    assert!(library.join(&old).is_dir() && unchanged());
+    assert_eq!(env.app.skills().unwrap()[0].content_hash, old);
+
+    // Antigravity 不讀連結，一律複製；共用資料夾取代 Codex 的連結。
+    env.enable_skill(skill, "antigravity", true);
+    assert!(env.has(".agents/skills/demo/SKILL.md") && !is_link(".agents/skills/demo"));
+    assert!(!env.has(".codex"));
+    // 移除連結不需要備份，也不影響庫中的內容。
+    let backups = env.app.backups(env.id).unwrap().len();
+    env.enable_skill(skill, "claude", false);
+    assert!(!env.has(".claude") && library.join(&old).join("SKILL.md").is_file());
+    assert_eq!(env.app.backups(env.id).unwrap().len(), backups);
+
+    // 從庫中刪除後，還連著的內容保留到連結移除為止，編號也不會被新的 Skill 使用。
+    env.enable_skill(skill, "claude", true);
+    env.app.delete_skills(&[skill]).unwrap();
+    assert!(
+        env.read(".claude/skills/demo/SKILL.md")
+            .contains("手動修改")
+    );
+    assert_ne!(env.skill("other", "x"), skill);
+    env.apply();
+    assert!(!env.has(".claude") && !library.exists());
+}
+
+#[test]
+fn deletes_skills_in_batches() {
+    let env = Env::new();
+    let ids: Vec<i64> = (0..6)
+        .map(|index| env.skill(&format!("s{index}"), "v1"))
+        .collect();
+    let result = env.change(env.id, &ids, &["claude", "codex"], true, &[]);
+    assert_eq!(result.report.changed, 12);
+    env.app.delete_skills(&ids[..5]).unwrap();
+    assert_eq!(env.app.skills().unwrap().len(), 1);
+    // 專案中的檔案不會跟著刪除，而是列為待移除。
+    assert!(env.has(".claude/skills/s0/SKILL.md"));
+    let removals = env.actions().into_iter();
+    assert_eq!(removals.filter(|item| item.1 == Action::Remove).count(), 10);
+
+    // 庫中的檔案分次清理，每次最多 2 份。
+    let library = env.root.join("data/library/skills");
+    let count = || fs::read_dir(&library).unwrap().count();
+    assert_eq!(count(), 4);
+    env.app.delete_skills(&[]).unwrap();
+    assert_eq!(count(), 2);
+    env.app.delete_skills(&[]).unwrap();
+    assert_eq!(count(), 1);
+    // 還沒清完時，新的 Skill 可能用到相同編號，內容不可混在一起。
+    env.app.delete_skills(&ids[5..]).unwrap();
+    let id = env.skill("new", "v2");
+    let text = env.app.read_skill_file(id, "SKILL.md").unwrap();
+    assert!(text.contains("v2") && count() == 1);
+
+    // 刪除後立刻重新加入相同內容，可能沿用還沒清掉的資料夾。
+    let batch: Vec<i64> = (0..5)
+        .map(|index| env.skill(&format!("again{index}"), "v1"))
+        .collect();
+    env.app.delete_skills(&batch).unwrap();
+    for index in 0..5 {
+        let id = env.skill(&format!("again{index}"), "v1");
+        env.app.delete_skills(&[]).unwrap();
+        let text = env.app.read_skill_file(id, "SKILL.md").unwrap();
+        assert!(text.contains(&format!("again{index}")));
+    }
+}
+
+#[test]
+fn presets_group_skills() {
+    let env = Env::new();
+    let (a, b) = (env.skill("a", "1"), env.skill("b", "1"));
+    let id = env.app.save_preset(None, " 常用 ", &[a, b, a]).unwrap();
+    assert!(env.app.save_preset(None, "常用", &[]).is_err());
+    let preset = env.app.presets().unwrap().remove(0);
+    assert_eq!(
+        (preset.name.as_str(), &preset.skills[..]),
+        ("常用", &[a, b][..])
+    );
+
+    let result = env.change(env.id, &preset.skills, &["claude"], true, &[]);
+    assert_eq!(result.report.changed, 2);
+    env.app.save_preset(Some(id), "改名", &[a]).unwrap();
+    // 改組合不影響已放入的 Skill；刪除 Skill 會一併離開 Preset。
+    assert!(env.has(".claude/skills/b"));
+    env.app.delete_skills(&[a]).unwrap();
+    assert!(env.app.presets().unwrap()[0].skills.is_empty());
+    env.app.delete_preset(id).unwrap();
+    assert!(env.app.presets().unwrap().is_empty());
 }
 
 #[test]
@@ -794,9 +1007,11 @@ fn linked_skill_target_is_not_followed() {
             .success()
     );
     let skill = env.skill("demo", "v1");
-    env.enable_skill(skill, SkillGroup::Claude, true);
-    assert_eq!(env.actions()[0].2, Some(Conflict::Foreign));
-    let report = env.resolve("skill:claude:demo", Resolution::Overwrite);
+    let result = env.change(env.id, &[skill], &["claude"], true, &[]);
+    assert_eq!(result.conflicts[0].conflict, Some(Conflict::Foreign));
+    let overwrite = [("skill:.claude/skills:demo", Resolution::Overwrite)];
+    let report = env.change(env.id, &[skill], &["claude"], true, &overwrite);
+    let report = report.report;
     assert_eq!(report.errors.len(), 0, "{report:?}");
     assert!(env.read(".claude/skills/demo/SKILL.md").contains("v1"));
     assert_eq!(
@@ -888,18 +1103,17 @@ fn global_cycle_keeps_other_settings() {
     let global = env.global().id;
     let skill = env.skill("demo", "v1");
     let mcp = env.app.save_mcp(None, stdio("local")).unwrap();
-    for &group in SkillGroup::ALL {
-        env.app
-            .set_skill(
-                global,
-                SkillChoice {
-                    skill_id: skill,
-                    group,
-                },
-                true,
-            )
-            .unwrap();
-    }
+    let agents = [
+        "claude",
+        "codex",
+        "antigravity",
+        "vibe",
+        "copilot",
+        "gemini",
+        "omp",
+    ];
+    let result = env.change(global, &[skill], &agents, true, &[]);
+    assert_eq!(result.report.changed, 7, "{result:?}");
     for &tool in Tool::ALL {
         env.app
             .set_mcp(global, McpChoice { mcp_id: mcp, tool }, true)
@@ -908,11 +1122,15 @@ fn global_cycle_keeps_other_settings() {
     let plan = env.app.plan(global).unwrap();
     assert_eq!(plan.secret_files.len(), 4);
     let report = env.apply_global();
-    assert_eq!((report.changed, report.errors.len()), (7, 0), "{report:?}");
+    assert_eq!((report.changed, report.errors.len()), (4, 0), "{report:?}");
     for path in [
         ".claude/skills/demo/SKILL.md",
-        ".agents/skills/demo/SKILL.md",
+        ".codex/skills/demo/SKILL.md",
         ".gemini/config/skills/demo/SKILL.md",
+        ".vibe/skills/demo/SKILL.md",
+        ".copilot/skills/demo/SKILL.md",
+        ".gemini/skills/demo/SKILL.md",
+        ".omp/agent/skills/demo/SKILL.md",
     ] {
         assert!(env.read_home(path).contains("v1"));
     }
@@ -938,24 +1156,14 @@ fn global_cycle_keeps_other_settings() {
     // 專案不受影響。
     assert!(env.actions().is_empty());
 
-    for &group in SkillGroup::ALL {
-        env.app
-            .set_skill(
-                global,
-                SkillChoice {
-                    skill_id: skill,
-                    group,
-                },
-                false,
-            )
-            .unwrap();
-    }
+    let result = env.change(global, &[skill], &agents, false, &[]);
+    assert_eq!(result.report.changed, 7, "{result:?}");
     for &tool in Tool::ALL {
         env.app
             .set_mcp(global, McpChoice { mcp_id: mcp, tool }, false)
             .unwrap();
     }
-    assert_eq!(env.apply_global().changed, 7);
+    assert_eq!(env.apply_global().changed, 4);
     assert_eq!(env.read_home(".claude.json"), CLAUDE_JSON);
     assert_eq!(
         env.read_home(".codex/config.toml"),
@@ -968,10 +1176,9 @@ fn global_cycle_keeps_other_settings() {
     let backups = env.root.join("data/backups").join(global.to_string());
     let backup = fs::read_dir(backups)
         .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.join(".claude.json.entries.json").exists())
+        .unwrap();
     let kept = fs::read_to_string(backup.join(".claude.json.entries.json")).unwrap();
     assert!(kept.contains("\"local\"") && !kept.contains("history") && !kept.contains("mine"));
     assert!(!backup.join(".claude.json").exists());
@@ -982,47 +1189,36 @@ fn global_scope_is_guarded() {
     let env = Env::new();
     let global = env.global().id;
     let skill = env.skill("demo", "v1");
-    let choice = SkillChoice {
-        skill_id: skill,
-        group: SkillGroup::Antigravity,
-    };
-    assert!(env.app.set_skill(env.id, choice, true).is_err());
     assert!(env.app.delete_project(global).is_err());
-    assert!(env.app.add_project(&env.home(""), Tool::ALL).is_err());
-    env.app
-        .update_project(global, "改名", &[Tool::Codex, Tool::Vibe], true)
-        .unwrap();
+    assert!(env.app.add_project(&env.home("")).is_err());
+    env.app.update_project(global, "改名", true).unwrap();
     let project = env.global();
     assert_eq!(
         (project.name.as_str(), project.git_exclude),
         ("全域", false)
     );
 
-    // 沒勾選 Antigravity 時不寫入它的資料夾；同名的舊位置會提醒。
-    write(&env.home(".codex/skills/demo/SKILL.md"), "舊的");
-    env.app.set_skill(global, choice, true).unwrap();
-    env.app
-        .set_skill(
-            global,
-            SkillChoice {
-                group: SkillGroup::Agents,
-                ..choice
-            },
-            true,
-        )
-        .unwrap();
+    // 偵測到的 Agent 才顯示；共用資料夾有同名 Skill 時會提醒。
+    let visible = || {
+        let agents = env.app.agents().unwrap().into_iter();
+        agents
+            .filter(|agent| agent.visible)
+            .map(|agent| agent.key)
+            .collect::<Vec<_>>()
+    };
+    assert!(visible().is_empty());
+    write(&env.home(".agents/skills/demo/SKILL.md"), "舊的");
+    fs::create_dir(env.home(".codex")).unwrap();
+    env.app.show_agent("omp", true).unwrap();
+    assert_eq!(visible(), ["codex", "omp"]);
+    let result = env.change(global, &[skill], &["codex"], true, &[]);
+    assert_eq!(result.report.changed, 1, "{result:?}");
     let plan = env.app.plan(global).unwrap();
     assert_eq!(plan.items.len(), 1);
-    assert!(
-        plan.items[0]
-            .note
-            .as_ref()
-            .unwrap()
-            .contains("~/.codex/skills")
-    );
-    env.apply_global();
-    assert!(env.home(".agents/skills/demo").exists() && !env.home(".gemini").exists());
-    assert_eq!(env.read_home(".codex/skills/demo/SKILL.md"), "舊的");
+    let note = plan.items[0].note.as_ref().unwrap();
+    assert!(note.contains(".agents/skills") && note.contains("Codex"));
+    assert!(env.home(".codex/skills/demo").exists() && !env.home(".omp").exists());
+    assert_eq!(env.read_home(".agents/skills/demo/SKILL.md"), "舊的");
 }
 
 #[test]
@@ -1032,6 +1228,7 @@ fn collects_existing_global_items() {
     write(&env.home(".claude/skills/demo/SKILL.md"), &v1);
     write(&env.home(".agents/skills/demo/SKILL.md"), &v1);
     write(&env.home(".gemini/config/skills/demo/SKILL.md"), &v2);
+    fs::create_dir_all(env.home(".gemini/antigravity")).unwrap();
     write(
         &env.home(".codex/skills/other/SKILL.md"),
         &skill_text("other", ""),
@@ -1052,7 +1249,7 @@ fn collects_existing_global_items() {
     let vibe = "[[mcp_servers]]\nname = \"web\"\ntransport = \"streamable-http\"\nurl = \"https://e.com/m?key=1\"\nauth = { type = \"static\", headers = { Authorization = \"t\" } }\n";
     write(&env.home(".vibe/config.toml"), vibe);
 
-    let items = env.app.scan_global().unwrap();
+    let items = env.app.scan_unmanaged(env.global().id).unwrap();
     let find = |location: &str, name: &str| {
         items
             .iter()
@@ -1069,7 +1266,8 @@ fn collects_existing_global_items() {
     let second = find(".agents/skills/demo", "demo");
     let third = find(".gemini/config/skills/demo", "demo");
     let extra = find(".codex/config.toml", "same");
-    assert!(first.takeover && !find(".codex/skills/other", "other").takeover);
+    assert!(first.takeover && !second.takeover);
+    assert!(find(".codex/skills/other", "other").takeover);
     assert!(!find(".claude/skills/folder", "renamed").takeover);
     assert!(
         extra
@@ -1085,7 +1283,8 @@ fn collects_existing_global_items() {
 
     // 同名不同內容不能一起選；過期或無法使用的項目會被拒絕。
     let collect = |items: &[&GlobalItem]| {
-        env.app.collect_global(
+        env.app.collect(
+            env.global().id,
             &items
                 .iter()
                 .map(|item| item.key.clone())
@@ -1094,7 +1293,11 @@ fn collects_existing_global_items() {
     };
     assert!(collect(&[first, third]).is_err());
     assert!(collect(&[find(".claude.json", "off")]).is_err());
-    assert!(env.app.collect_global(&["skill:x:1".into()]).is_err());
+    assert!(
+        env.app
+            .collect(env.global().id, &["skill:x:1".into()])
+            .is_err()
+    );
     assert!(env.app.skills().unwrap().is_empty());
 
     let same = find(".claude.json", "same");
@@ -1147,7 +1350,7 @@ fn collects_existing_global_items() {
     assert_eq!(env.read_home(".vibe/config.toml"), vibe);
 
     // 已管理的不再列出；剩下的同名版本會標示與庫中不同。
-    let items = env.app.scan_global().unwrap();
+    let items = env.app.scan_unmanaged(env.global().id).unwrap();
     assert!(
         !items
             .iter()

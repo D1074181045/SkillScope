@@ -10,10 +10,11 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::agent::{self, Agent, SHARED};
 use crate::config::{self, ConfigFile};
 use crate::files;
 use crate::model::*;
-use crate::store::{self, App};
+use crate::store::{self, App, LINK};
 use crate::{IoContext, Result, git, invalid};
 
 mod restore;
@@ -54,6 +55,8 @@ pub struct PlanItem {
     pub target: String,
     pub action: Action,
     pub conflict: Option<Conflict>,
+    /// 目前是指向庫中的連結，而不是複製。
+    pub linked: bool,
     pub note: Option<String>,
 }
 
@@ -99,23 +102,41 @@ pub struct ApplyReport {
     pub errors: Vec<FileError>,
 }
 
+/// 對一批 Skill 開啟或關閉一批 Agent，立即寫入。
+#[derive(Debug, Clone, Deserialize)]
+pub struct SkillChange {
+    pub skills: Vec<i64>,
+    pub agents: Vec<String>,
+    pub enabled: bool,
+    #[serde(default)]
+    pub resolutions: HashMap<String, Resolution>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SkillChangeReport {
+    /// 需要使用者決定的項目；有任何一項時，這次沒有做任何變更。
+    pub conflicts: Vec<PlanItem>,
+    pub report: ApplyReport,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Slot {
-    Skill(SkillGroup),
+    /// Skill 所在的資料夾，相對於專案或使用者資料夾。
+    Skill(String),
     Mcp(Tool),
 }
 
 impl Slot {
-    fn parts(&self) -> (&'static str, &'static str) {
+    fn parts(&self) -> (&'static str, &str) {
         match self {
-            Self::Skill(group) => ("skill", group.as_str()),
+            Self::Skill(dir) => ("skill", dir),
             Self::Mcp(tool) => ("mcp", tool.as_str()),
         }
     }
 
     fn target(&self, name: &str, global: bool) -> String {
         match self {
-            Self::Skill(group) => format!("{}/{name}", group.dir()),
+            Self::Skill(dir) => format!("{dir}/{name}"),
             Self::Mcp(tool) => config::config_path(*tool, global).to_owned(),
         }
     }
@@ -124,7 +145,12 @@ impl Slot {
 pub(crate) type Key = (Slot, String);
 
 enum Source {
-    Skill(PathBuf),
+    Skill {
+        dir: PathBuf,
+        /// 庫中的編號；從備份還原時沒有。
+        id: Option<i64>,
+        link: bool,
+    },
     Mcp {
         entry: Value,
         asset: Option<String>,
@@ -136,6 +162,29 @@ struct Desired {
     hash: String,
     source: Source,
     note: Option<String>,
+}
+
+impl Desired {
+    /// 內容相同，或已是指向同一個 Skill 的連結。
+    fn matches(&self, actual: &str) -> bool {
+        let linked = match &self.source {
+            Source::Skill { id: Some(id), .. } => actual == link_key(*id),
+            _ => false,
+        };
+        linked || self.hash == actual
+    }
+}
+
+fn link_key(id: i64) -> String {
+    format!("{LINK}{id}")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    All,
+    Skills,
+    /// 移除全部寫入的內容。
+    Nothing,
 }
 
 /// 單一設定檔的現況；無法解析時整個檔案都不處理。
@@ -158,53 +207,131 @@ impl App {
     pub fn plan(&self, project_id: i64) -> Result<Plan> {
         let conn = self.conn();
         let project = store::find_project(&conn, project_id)?;
-        Ok(self.prepare(&conn, &project, false)?.plan)
+        Ok(self.prepare(&conn, &project, Scope::All)?.plan)
     }
 
     pub fn apply(&self, project_id: i64, options: &ApplyOptions) -> Result<ApplyReport> {
         let conn = self.conn();
         let project = store::find_project(&conn, project_id)?;
-        self.execute(&conn, &project, options, false)
+        let work = self.prepare(&conn, &project, Scope::All)?;
+        self.execute(&conn, &project, options, work)
+    }
+
+    /// 開關 Skill 並立即寫入，只處理這次改變的位置。
+    pub fn set_skills(&self, project_id: i64, change: &SkillChange) -> Result<SkillChangeReport> {
+        let conn = self.conn();
+        let agents = agent::read_agents(&conn, self.home())?;
+        let old = store::find_project(&conn, project_id)?;
+        for key in &change.agents {
+            let agent = agent::find_agent(&agents, key)?;
+            if change.enabled && agent.dir(old.global).is_none() {
+                return invalid(format!("{} 沒有設定這裡要用的 Skill 資料夾", agent.name));
+            }
+        }
+        let transaction = conn.unchecked_transaction()?;
+        let sql = if change.enabled {
+            "INSERT OR IGNORE INTO project_skills (project_id, skill_id, agent)
+             VALUES (?1, ?2, ?3)"
+        } else {
+            "DELETE FROM project_skills WHERE project_id = ?1 AND skill_id = ?2 AND agent = ?3"
+        };
+        for skill in &change.skills {
+            for key in &change.agents {
+                transaction.execute(sql, params![project_id, skill, key])?;
+            }
+        }
+        let project = store::find_project(&conn, project_id)?;
+        let (before, after) = (skill_dirs(&old, &agents), skill_dirs(&project, &agents));
+        let mut touched = BTreeMap::new();
+        for id in &change.skills {
+            let none = BTreeSet::new();
+            let old = before.get(id).unwrap_or(&none);
+            let new = after.get(id).unwrap_or(&none);
+            let dirs: BTreeSet<String> = old.symmetric_difference(new).cloned().collect();
+            touched.insert(store::find_skill(&conn, *id)?.0, dirs);
+        }
+        let mut work = self.prepare(&conn, &project, Scope::Skills)?;
+        // 其他位置若有舊版本或手動修改，與這次的操作無關，不在這裡處理。
+        work.steps.retain(|step| {
+            let (Slot::Skill(dir), name) = &step.key else {
+                return false;
+            };
+            let missing = step.item.action == Action::Add;
+            touched
+                .get(name)
+                .is_some_and(|dirs| missing || dirs.contains(dir))
+        });
+        let conflicts: Vec<_> = work
+            .steps
+            .iter()
+            .map(|step| &step.item)
+            .filter(|item| item.conflict.is_some() && !change.resolutions.contains_key(&item.key))
+            .cloned()
+            .collect();
+        if !conflicts.is_empty() {
+            // 交易沒有提交，開關維持原狀。
+            return Ok(SkillChangeReport {
+                conflicts,
+                ..Default::default()
+            });
+        }
+        transaction.commit()?;
+        let options = ApplyOptions {
+            resolutions: change.resolutions.clone(),
+            ..Default::default()
+        };
+        let report = self.execute(&conn, &project, &options, work)?;
+        Ok(SkillChangeReport {
+            report,
+            ..Default::default()
+        })
     }
 
     /// 移除所有由 SkillScope 寫入的內容；啟用設定保留不變。
     pub fn uninstall(&self, project_id: i64, options: &ApplyOptions) -> Result<ApplyReport> {
         let conn = self.conn();
         let project = store::find_project(&conn, project_id)?;
-        self.execute(&conn, &project, options, true)
+        let work = self.prepare(&conn, &project, Scope::Nothing)?;
+        self.execute(&conn, &project, options, work)
     }
 
     fn desired(
         &self,
         conn: &Connection,
         project: &Project,
+        agents: &[Agent],
+        scope: Scope,
         errors: &mut Vec<FileError>,
     ) -> Result<(BTreeMap<Key, Desired>, BTreeSet<Key>)> {
         let mut desired = BTreeMap::new();
         // 算不出內容的項目保持現狀，不可當成「要移除」。
         let mut broken = BTreeSet::new();
-        for choice in &project.skills {
-            let used = project
-                .tools
-                .iter()
-                .any(|tool| tool.skill_group(project.global) == choice.group);
-            if used {
-                let (name, hash) = store::find_skill(conn, choice.skill_id)?;
-                let source = Source::Skill(self.skill_dir(choice.skill_id, &hash));
+        if scope == Scope::Nothing {
+            return Ok((desired, broken));
+        }
+        let link = store::read_link_skills(conn)?;
+        for (id, dirs) in skill_dirs(project, agents) {
+            let (name, hash) = store::find_skill(conn, id)?;
+            for dir in dirs {
+                let source = Source::Skill {
+                    dir: self.skill_dir(id, &hash),
+                    id: Some(id),
+                    link: link && !agent::copy_only(agents, &dir, project.global),
+                };
                 desired.insert(
-                    (Slot::Skill(choice.group), name),
+                    (Slot::Skill(dir), name.clone()),
                     Desired {
-                        hash,
+                        hash: hash.clone(),
                         source,
                         note: None,
                     },
                 );
             }
         }
+        if scope == Scope::Skills {
+            return Ok((desired, broken));
+        }
         for choice in &project.mcps {
-            if !project.tools.contains(&choice.tool) {
-                continue;
-            }
             let (input, asset) = store::find_mcp(conn, choice.mcp_id)?;
             let dir = asset
                 .as_ref()
@@ -243,18 +370,19 @@ impl App {
         Ok((desired, broken))
     }
 
-    fn prepare(&self, conn: &Connection, project: &Project, uninstall: bool) -> Result<Work> {
+    fn prepare(&self, conn: &Connection, project: &Project, scope: Scope) -> Result<Work> {
         let root = Path::new(&project.path);
         if !root.is_dir() {
             return invalid(format!("資料夾不存在：{}", project.path));
         }
         let mut plan = Plan::default();
-        let (mut desired, broken) = if uninstall {
-            Default::default()
-        } else {
-            self.desired(conn, project, &mut plan.errors)?
-        };
-        let records = read_records(conn, project.id)?;
+        let agents = agent::read_agents(conn, self.home())?;
+        let (mut desired, broken) =
+            self.desired(conn, project, &agents, scope, &mut plan.errors)?;
+        let mut records = read_records(conn, project.id)?;
+        if scope == Scope::Skills {
+            records.retain(|(slot, _), _| matches!(slot, Slot::Skill(_)));
+        }
         let keys: BTreeSet<Key> = desired.keys().chain(records.keys()).cloned().collect();
 
         let mut configs = Configs::new();
@@ -276,6 +404,17 @@ impl App {
             }
         }
 
+        let shared: BTreeSet<String> = desired
+            .keys()
+            .filter(|(slot, _)| *slot == Slot::Skill(SHARED.into()))
+            .map(|(_, name)| name.clone())
+            .collect();
+        // 這次會一併移除的舊位置，不必提醒重複。
+        let leaving: BTreeSet<Key> = records
+            .keys()
+            .filter(|key| !desired.contains_key(key) && !broken.contains(key))
+            .cloned()
+            .collect();
         let mut steps = Vec::new();
         let mut secret_files = BTreeSet::new();
         for key in keys {
@@ -285,7 +424,7 @@ impl App {
             let (slot, name) = &key;
             let target = slot.target(name, project.global);
             let actual = match slot {
-                Slot::Skill(_) => files::hash_dir(&root.join(&target))?,
+                Slot::Skill(_) => self.hash_skill(&root.join(&target))?,
                 Slot::Mcp(tool) => match &configs[tool] {
                     Ok(file) => file.get(name).as_ref().map(config::hash_value),
                     Err(_) => continue,
@@ -296,7 +435,7 @@ impl App {
             let (action, conflict) = match (&wanted, record, &actual) {
                 (Some(_), _, None) => (Action::Add, None),
                 (Some(_), None, Some(_)) => (Action::Conflict, Some(Conflict::Foreign)),
-                (Some(want), Some(_), Some(now)) if want.hash == *now => (Action::Unchanged, None),
+                (Some(want), Some(_), Some(now)) if want.matches(now) => (Action::Unchanged, None),
                 (Some(_), Some(old), Some(now)) if old == now => (Action::Update, None),
                 (Some(_), Some(_), Some(_)) => (Action::Conflict, Some(Conflict::Modified)),
                 (None, Some(old), Some(now)) if old == now => (Action::Remove, None),
@@ -321,11 +460,15 @@ impl App {
                 target,
                 action,
                 conflict,
+                linked: actual.as_ref().is_some_and(|now| now.starts_with(LINK)),
                 note: match &wanted {
                     Some(wanted) => wanted
                         .note
                         .clone()
-                        .or_else(|| duplicate_note(project, &key)),
+                        .or_else(|| duplicate_note(project, &agents, &leaving, &key)),
+                    None if kind == "skill" && shared.contains(name) => {
+                        Some(format!("改由 {SHARED} 讀取，避免同一個 Skill 出現兩次"))
+                    }
                     None => None,
                 },
             };
@@ -350,10 +493,9 @@ impl App {
         conn: &Connection,
         project: &Project,
         options: &ApplyOptions,
-        uninstall: bool,
+        Work { steps, plan }: Work,
     ) -> Result<ApplyReport> {
         let root = Path::new(&project.path);
-        let Work { steps, plan } = self.prepare(conn, project, uninstall)?;
         if !options.allow_tracked_secrets && (plan.git_unknown || !plan.tracked_secrets.is_empty())
         {
             return invalid("設定檔可能已被 Git 追蹤，寫入機密值前需要確認");
@@ -374,7 +516,10 @@ impl App {
             match (step.item.action, step.item.conflict, resolution) {
                 (Action::Unchanged, ..) => {
                     match &step.desired {
-                        Some(desired) => write_record(conn, project.id, &step.key, desired)?,
+                        Some(desired) => {
+                            let hash = step.actual.as_deref().unwrap_or(&desired.hash);
+                            write_record(conn, project.id, &step.key, desired, hash)?;
+                        }
                         None => delete_record(conn, project.id, &step.key)?,
                     }
                     continue;
@@ -394,15 +539,9 @@ impl App {
                 Slot::Mcp(tool) => config_steps.entry(*tool).or_default().push(step),
                 Slot::Skill(_) => {
                     let target = root.join(&step.item.target);
-                    let result = deploy_skill(
-                        &target,
-                        step.desired.as_ref(),
-                        &mut backup,
-                        &step.item.target,
-                    );
-                    match result {
-                        Ok(()) => {
-                            finish(conn, project.id, &step)?;
+                    match self.deploy_skill(&target, &step, &mut backup) {
+                        Ok(hash) => {
+                            finish(conn, project.id, &step, hash.as_deref())?;
                             report.changed += 1;
                         }
                         Err(error) => report.errors.push(FileError {
@@ -422,7 +561,7 @@ impl App {
             match save_config(project, tool, &steps, &mut backup) {
                 Ok(()) => {
                     for step in &steps {
-                        finish(conn, project.id, step)?;
+                        finish(conn, project.id, step, None)?;
                     }
                     report.changed += steps.len();
                 }
@@ -442,6 +581,91 @@ impl App {
         self.collect_garbage(conn);
         Ok(report)
     }
+
+    /// 內容的雜湊；指向庫中 Skill 的連結則以編號表示。
+    fn hash_skill(&self, path: &Path) -> Result<Option<String>> {
+        match self.linked_skill(path) {
+            Some(id) => Ok(Some(link_key(id))),
+            None => files::hash_dir(path),
+        }
+    }
+
+    /// 先在旁邊準備好完整內容再換上，避免專案內出現不完整的 Skill。回傳要記錄的雜湊。
+    fn deploy_skill(
+        &self,
+        target: &Path,
+        step: &Step,
+        backup: &mut Backup,
+    ) -> Result<Option<String>> {
+        let relative = &step.item.target;
+        // 指向庫中的連結沒有自己的內容，不需要備份。
+        let ours = self.linked_skill(target).is_some();
+        let Some(Desired {
+            source: Source::Skill { dir, id, link },
+            hash,
+            ..
+        }) = &step.desired
+        else {
+            if ours {
+                files::remove(target)?;
+            } else if files::exists(target) {
+                backup.take(target, relative)?;
+            }
+            return Ok(None);
+        };
+        let parent = target.parent().unwrap_or(target);
+        fs::create_dir_all(parent).at(parent)?;
+        let staging = tempfile::Builder::new()
+            .prefix(".skillscope-")
+            .tempdir_in(parent)
+            .at(parent)?;
+        let new = staging.path().join("new");
+        // 網路磁碟等位置無法建立連結，此時改用複製。
+        let linked = match id.filter(|_| *link) {
+            Some(id) => {
+                let current = self.point_current(id, hash)?;
+                files::link_dir(&current, &new)
+                    .is_ok_and(|()| self.linked_skill(&new) == Some(id))
+                    .then(|| link_key(id))
+            }
+            None => None,
+        };
+        if linked.is_none() {
+            files::remove(&new)?;
+            // 庫中的內容匯入時已檢查過大小；從備份還原的可能是使用者自己的大型資料夾。
+            files::copy_dir(dir, &new, files::ASSET_LIMITS)?;
+        }
+        let old = if ours {
+            let aside = staging.path().join("old");
+            fs::rename(target, &aside).at(target)?;
+            Some(aside)
+        } else if files::exists(target) {
+            Some(backup.take(target, relative)?)
+        } else {
+            None
+        };
+        if let Err(error) = fs::rename(&new, target) {
+            if let Some(old) = old {
+                let _ = fs::rename(&old, target)
+                    .or_else(|_| files::copy_dir(&old, target, files::ASSET_LIMITS));
+            }
+            return Err(error).at(target);
+        }
+        Ok(Some(linked.unwrap_or_else(|| hash.clone())))
+    }
+}
+
+/// 每個啟用中的 Skill 要放進哪些資料夾。
+fn skill_dirs(project: &Project, agents: &[Agent]) -> BTreeMap<i64, BTreeSet<String>> {
+    let mut chosen: BTreeMap<i64, Vec<&Agent>> = BTreeMap::new();
+    for choice in &project.skills {
+        let agent = agents.iter().find(|agent| agent.key == choice.agent);
+        chosen.entry(choice.skill_id).or_default().extend(agent);
+    }
+    chosen
+        .into_iter()
+        .map(|(id, list)| (id, agent::target_dirs(list.into_iter(), project.global)))
+        .collect()
 }
 
 /// 已被 Git 追蹤的檔案，以及是否無法確認。
@@ -455,46 +679,6 @@ fn check_tracked(root: &Path, mut paths: Vec<String>) -> (Vec<String>, bool) {
         Some(tracked) => (tracked, false),
         None => (Vec::new(), true),
     }
-}
-
-/// 先在旁邊準備好完整內容再換上，避免專案內出現不完整的 Skill。
-fn deploy_skill(
-    target: &Path,
-    desired: Option<&Desired>,
-    backup: &mut Backup,
-    relative: &str,
-) -> Result<()> {
-    let Some(Desired {
-        source: Source::Skill(source),
-        ..
-    }) = desired
-    else {
-        return match files::exists(target) {
-            true => backup.take(target, relative).map(|_| ()),
-            false => Ok(()),
-        };
-    };
-    let parent = target.parent().unwrap_or(target);
-    fs::create_dir_all(parent).at(parent)?;
-    let staging = tempfile::Builder::new()
-        .prefix(".skillscope-")
-        .tempdir_in(parent)
-        .at(parent)?;
-    let new = staging.path().join("new");
-    // 庫中的內容匯入時已檢查過大小；從備份還原的可能是使用者自己的大型資料夾。
-    files::copy_dir(source, &new, files::ASSET_LIMITS)?;
-    let old = match files::exists(target) {
-        true => Some(backup.take(target, relative)?),
-        false => None,
-    };
-    if let Err(error) = fs::rename(&new, target) {
-        if let Some(old) = old {
-            let _ = fs::rename(&old, target)
-                .or_else(|_| files::copy_dir(&old, target, files::ASSET_LIMITS));
-        }
-        return Err(error).at(target);
-    }
-    Ok(())
 }
 
 /// 重新讀取設定檔後只改指定的項目。全域設定檔可能同時被工具改寫，因此寫入前後都要核對。
@@ -567,22 +751,35 @@ fn save_config(project: &Project, tool: Tool, steps: &[Step], backup: &mut Backu
     invalid("設定檔持續被其他程式改寫，請關閉該工具後重新套用")
 }
 
-/// 全域的 `.agents/skills` 之外，Codex 與 Vibe 還會讀自己的資料夾。
-fn duplicate_note(project: &Project, (slot, name): &Key) -> Option<String> {
-    if !project.global || *slot != Slot::Skill(SkillGroup::Agents) {
+/// 提醒使用者：Agent 還會從別的資料夾讀到同名的 Skill。
+fn duplicate_note(
+    project: &Project,
+    agents: &[Agent],
+    leaving: &BTreeSet<Key>,
+    (slot, name): &Key,
+) -> Option<String> {
+    let Slot::Skill(dir) = slot else {
         return None;
-    }
-    let also = |tool: Tool, dir: &str| {
-        project.tools.contains(&tool)
-            && files::exists(&Path::new(&project.path).join(dir).join(name))
     };
-    let mut notes = Vec::new();
-    if also(Tool::Codex, ".codex/skills") {
-        notes.push("~/.codex/skills 也有同名 Skill，Codex 可能會讀到兩份");
+    let mut others: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let owners = agents
+        .iter()
+        .filter(|agent| agent.visible && agent.dir(project.global) == Some(dir));
+    for agent in owners {
+        for other in agent.reads(project.global) {
+            let stays = !leaving.contains(&(Slot::Skill(other.clone()), name.clone()));
+            if stays
+                && other != dir
+                && files::exists(&Path::new(&project.path).join(other).join(name))
+            {
+                others.entry(other).or_default().push(&agent.name);
+            }
+        }
     }
-    if also(Tool::Vibe, ".vibe/skills") {
-        notes.push("~/.vibe/skills 也有同名 Skill，Vibe 會優先使用那一份");
-    }
+    let notes: Vec<_> = others
+        .into_iter()
+        .map(|(dir, names)| format!("{dir} 也有同名 Skill，{} 也會讀到", names.join("、")))
+        .collect();
     (!notes.is_empty()).then(|| notes.join("；"))
 }
 
@@ -605,8 +802,9 @@ fn update_exclude(conn: &Connection, project: &Project) -> Result<()> {
     };
     let mut paths = BTreeSet::new();
     if project.git_exclude {
-        for (slot, name) in read_records(conn, project.id)?.into_keys() {
-            let slash = if matches!(slot, Slot::Skill(_)) {
+        for ((slot, name), hash) in read_records(conn, project.id)? {
+            // 結尾的斜線只比對資料夾，不含 macOS 的連結。
+            let slash = if matches!(slot, Slot::Skill(_)) && !hash.starts_with(LINK) {
                 "/"
             } else {
                 ""
@@ -634,7 +832,7 @@ pub(crate) fn read_records(conn: &Connection, project_id: i64) -> Result<BTreeMa
     for row in rows {
         let (kind, slot, name, hash) = row?;
         let slot = match kind.as_str() {
-            "skill" => Slot::Skill(slot.parse()?),
+            "skill" => Slot::Skill(slot),
             _ => Slot::Mcp(slot.parse()?),
         };
         records.insert((slot, name), hash);
@@ -642,19 +840,28 @@ pub(crate) fn read_records(conn: &Connection, project_id: i64) -> Result<BTreeMa
     Ok(records)
 }
 
-fn finish(conn: &Connection, project_id: i64, step: &Step) -> Result<()> {
+fn finish(conn: &Connection, project_id: i64, step: &Step, hash: Option<&str>) -> Result<()> {
     match &step.desired {
-        Some(desired) => write_record(conn, project_id, &step.key, desired),
+        Some(desired) => {
+            let hash = hash.unwrap_or(&desired.hash);
+            write_record(conn, project_id, &step.key, desired, hash)
+        }
         None => delete_record(conn, project_id, &step.key),
     }
 }
 
-fn write_record(conn: &Connection, project_id: i64, key: &Key, desired: &Desired) -> Result<()> {
+fn write_record(
+    conn: &Connection,
+    project_id: i64,
+    key: &Key,
+    desired: &Desired,
+    hash: &str,
+) -> Result<()> {
     let asset = match &desired.source {
         Source::Mcp { asset, .. } => asset.as_deref(),
-        Source::Skill(_) => None,
+        Source::Skill { .. } => None,
     };
-    insert_record(conn, project_id, key, &desired.hash, asset)
+    insert_record(conn, project_id, key, hash, asset)
 }
 
 pub(crate) fn insert_record(

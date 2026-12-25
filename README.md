@@ -1,15 +1,25 @@
 # SkillScope
 
-集中保管 Skill 與 MCP，再依專案、依工具決定要啟用哪些。支援 Claude Code、Codex、Antigravity 與 Mistral Vibe，可在 Windows 與 macOS 執行。
+集中保管 Skill 與 MCP，再決定全域與各專案的哪些 Agent 要使用。可在 Windows 與 macOS 執行。
+
+- Skill：Claude Code、Codex、Antigravity、Mistral Vibe、GitHub Copilot、Gemini CLI、OMP，也可新增其他 Agent。
+- MCP：Claude Code、Codex、Antigravity、Mistral Vibe。
 
 設計細節見 [docs/SPEC.md](docs/SPEC.md)。
 
 ## 使用方式
 
 1. 在「Skill 庫」與「MCP 庫」上傳內容。Skill 也可以貼上 GitHub 網址，再勾選要加入的項目。
-   - 程式會偵測本機已有的全域 Skill 與 MCP 並提示匯入；也可以隨時在「專案 → 全域」按「匯入本機項目」。
-2. 在「專案」加入資料夾，勾選使用的工具，以及要啟用的 Skill 與 MCP。
-3. 按「預覽並套用」，確認後才會寫入專案。
+   - 程式會偵測本機已有的全域 Skill 與 MCP 並提示匯入；也可以隨時在全域或專案頁按「匯入現有項目」。
+2. 在側邊欄選擇全域的 Agent，或加入專案資料夾，再按「加入 Skill」。
+3. 點 Skill 卡片上的 Agent 圖示可以隨時開關，會立即寫入；遇到不是 SkillScope 寫入的內容才會詢問。
+4. MCP 會改到工具的設定檔，勾選後要按「預覽並套用」才寫入。
+
+要一次處理多個 Skill 時，按「選取」勾選，再用下方的操作列加入、移除或刪除。
+
+常用的 Skill 可以在「Preset」組成一組，一次加入或移除。要顯示哪些 Agent、各自的資料夾，以及用複製或連結放入 Skill，都在「設定」調整。
+
+不要同時用其他程式管理相同的 Skill 資料夾，兩邊可能互相覆蓋或移除。
 
 金鑰以明文存在本機的 SQLite，套用時也以明文寫入專案的設定檔，預設會排除在 Git 之外。
 
@@ -25,7 +35,7 @@ npm run tauri -- build    # 產生執行檔與安裝檔
 cargo test                # 在專案根目錄執行
 ```
 
-設定環境變數 `SKILLSCOPE_DATA_DIR` 可改用其他資料夾，避免測試時動到正式資料。
+測試時要同時設定兩個環境變數，避免動到正式資料：`SKILLSCOPE_DATA_DIR` 是資料庫與檔案的位置，`SKILLSCOPE_HOME_DIR` 是「全域」使用的使用者資料夾。
 
 ## 發佈
 

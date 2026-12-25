@@ -25,6 +25,7 @@ const PATHS = {
   sun: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4",
   moon: "M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z",
   undo: "M8 5 4 9l4 4M4 9h10a5.5 5.5 0 0 1 0 11H8",
+  bookmark: "M6 4h12v17l-6-4.5L6 21z",
   download: "M12 4v11M7.5 10.5 12 15l4.5-4.5M4 19h16",
 } as const;
 
@@ -37,12 +38,29 @@ export const Icon = ({ name }: { name: IconName }) => (
   </svg>
 );
 
-const TILES = { skill: "layers", mcp: "plug", project: "folder", global: "globe" } as const;
+const TILES = { skill: "layers", mcp: "plug", project: "folder", global: "globe", preset: "bookmark" } as const;
 
 /** 帶底色的項目圖示；同一種項目共用同一個。 */
 export const Tile = ({ kind, large }: { kind: keyof typeof TILES; large?: boolean }) => (
   <span className={`tile ${kind}${large ? " large" : ""}`}>
     <Icon name={TILES[kind]} />
+  </span>
+);
+
+const MARKS: Record<string, string> = {
+  claude: "CC",
+  codex: "Cx",
+  antigravity: "AG",
+  vibe: "Vi",
+  copilot: "GH",
+  gemini: "Ge",
+  omp: "OM",
+};
+
+/** Agent 的縮寫；完整名稱由旁邊的文字或 title 說明。 */
+export const AgentMark = ({ id, name }: { id: string; name: string }) => (
+  <span className="agent-mark" aria-hidden="true">
+    {MARKS[id] ?? (/^[!-~]{2}/.test(name) ? name.slice(0, 2) : [...name][0])}
   </span>
 );
 

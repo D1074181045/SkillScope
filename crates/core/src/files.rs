@@ -253,6 +253,21 @@ pub fn unzip(archive: &Path, to: &Path, limits: Limits) -> Result<()> {
     Ok(())
 }
 
+/// 建立指向資料夾的連結。Windows 用 junction，不需要系統管理員或開發人員模式。
+pub fn link_dir(target: &Path, link: &Path) -> Result<()> {
+    #[cfg(windows)]
+    let result = junction::create(target, link);
+    #[cfg(unix)]
+    let result = std::os::unix::fs::symlink(target, link);
+    result.at(link)
+}
+
+/// 連結指向的位置；不是連結時為 `None`。
+pub fn read_link(path: &Path) -> Option<PathBuf> {
+    let target = fs::read_link(path).ok()?;
+    Some(dunce::simplified(&target).to_path_buf())
+}
+
 pub fn exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }

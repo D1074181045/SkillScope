@@ -1,5 +1,6 @@
 //! SkillScope 核心：保管 Skill 與 MCP，並套用到各專案。
 
+mod agent;
 mod apply;
 mod config;
 mod files;
@@ -7,16 +8,19 @@ mod git;
 mod global;
 mod import;
 mod model;
+mod preset;
 mod remote;
 mod store;
 
+pub use agent::{Agent, AgentInput};
 pub use apply::{
     Action, ApplyOptions, ApplyReport, BackupDetail, BackupInfo, BackupItem, BackupStatus,
-    Conflict, FileError, Plan, PlanItem, Resolution,
+    Conflict, FileError, Plan, PlanItem, Resolution, SkillChange, SkillChangeReport,
 };
 pub use global::{GlobalItem, ItemStatus};
 pub use import::{ImportOutcome, ImportStatus, parse_mcp_json};
 pub use model::*;
+pub use preset::Preset;
 pub use remote::{RepoScan, RepoSkill};
 pub use store::App;
 
