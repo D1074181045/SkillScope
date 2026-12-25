@@ -4,3 +4,7 @@
 /ui/*.tsbuildinfo
 /src-tauri/gen/schemas
 .DS_Store
+
+# 根目錄的隱藏資料夾多半是各 Agent 的 Skill 與設定，由個人自行放置
+/.*/
+!/.github/

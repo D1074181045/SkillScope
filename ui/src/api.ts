@@ -237,6 +237,42 @@ export interface BackupDetail {
   git_unknown: boolean;
 }
 
+export interface WebdavInfo {
+  url: string;
+  username: string;
+  keep: number;
+  auto: boolean;
+  last_at: number | null;
+  last_error: string | null;
+}
+
+export interface WebdavInput {
+  url: string;
+  username: string;
+  /** `null` 代表沿用已儲存的。 */
+  password: string | null;
+  passphrase: string | null;
+  keep: number;
+  auto: boolean;
+}
+
+export interface LibraryBackup {
+  id: string;
+  local: boolean;
+  created_at: number;
+  size: number | null;
+}
+
+export interface LibraryPreview {
+  id: number;
+  created_at: number;
+  app: string;
+  skills: string[];
+  mcps: string[];
+  presets: string[];
+  projects: { name: string; path: string; exists: boolean }[];
+}
+
 export const api = {
   skills: () => invoke<Skill[]>("list_skills"),
   importSkills: (path: string, overwrite: boolean) =>
@@ -287,6 +323,19 @@ export const api = {
 
   backupsKept: () => invoke<number>("backups_kept"),
   setBackupsKept: (count: number) => invoke<void>("set_backups_kept", { count }),
+
+  webdav: () => invoke<WebdavInfo | null>("webdav"),
+  saveWebdav: (input: WebdavInput) => invoke<void>("save_webdav", { input }),
+  clearWebdav: () => invoke<void>("clear_webdav"),
+  testWebdav: () => invoke<void>("test_webdav"),
+  backupWebdav: () => invoke<void>("backup_webdav"),
+  autoWebdav: () => invoke<boolean>("auto_webdav"),
+  libraryBackups: (local: boolean) => invoke<LibraryBackup[]>("library_backups", { local }),
+  /** 密碼不對時為 `null`；沒有指定密碼時用已儲存的。 */
+  openLibraryBackup: (local: boolean, id: string, passphrase: string | null) =>
+    invoke<LibraryPreview | null>("open_library_backup", { local, id, passphrase }),
+  restoreLibrary: (id: number) => invoke<void>("restore_library", { id }),
+  closeLibraryBackup: () => invoke<void>("close_library_backup"),
 
   backups: (projectId: number) => invoke<BackupInfo[]>("list_backups", { projectId }),
   backupItems: (projectId: number, backup: string) =>

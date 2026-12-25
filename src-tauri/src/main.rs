@@ -76,6 +76,25 @@ commands! {
     backups_kept() -> u32 = |app| app.backups_kept();
     set_backups_kept(count: u32) -> () = |app| app.set_backups_kept(count);
 
+    webdav() -> Option<WebdavInfo> = |app| app.webdav();
+    save_webdav(input: WebdavInput) -> () = |app| app.save_webdav(input);
+    clear_webdav() -> () = |app| app.clear_webdav();
+    test_webdav() -> () = |app| app.test_webdav();
+    backup_webdav() -> () = |app| app.backup_webdav();
+    auto_webdav() -> bool = |app| app.auto_webdav();
+    library_backups(local: bool) -> Vec<LibraryBackup> = |app| app.library_backups(local);
+    open_library_backup(
+        local: bool,
+        id: String,
+        passphrase: Option<String>
+    ) -> Option<LibraryPreview> =
+        |app| app.open_library_backup(local, &id, passphrase.as_deref());
+    restore_library(id: u64) -> () = |app| app.restore_library(id);
+    close_library_backup() -> () = |app| {
+        app.close_library_backup();
+        Ok(())
+    };
+
     list_backups(project_id: i64) -> Vec<BackupInfo> = |app| app.backups(project_id);
     backup_items(project_id: i64, backup: String) -> BackupDetail =
         |app| app.backup_items(project_id, &backup);

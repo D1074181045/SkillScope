@@ -124,6 +124,15 @@ pub fn parse_url(input: &str) -> Result<Source> {
     })
 }
 
+/// 使用作業系統的憑證，公司網路自行安裝的憑證才會生效。
+pub(crate) fn tls() -> ureq::tls::TlsConfig {
+    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+    TlsConfig::builder()
+        .provider(TlsProvider::NativeTls)
+        .root_certs(RootCerts::PlatformVerifier)
+        .build()
+}
+
 /// 還原網址中的 `%XX`。
 fn decode(text: &str) -> Result<String> {
     let mut bytes = Vec::new();
@@ -190,17 +199,11 @@ impl Source {
 
     /// 取得壓縮檔，回傳內容與要掃描的子資料夾。
     pub fn download(&self) -> Result<(Archive, String)> {
-        use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-        // 使用作業系統的憑證，公司網路自行安裝的憑證才會生效。
-        let tls = TlsConfig::builder()
-            .provider(TlsProvider::NativeTls)
-            .root_certs(RootCerts::PlatformVerifier)
-            .build();
         let agent = ureq::Agent::config_builder()
             .https_only(true)
             .timeout_global(Some(Duration::from_secs(120)))
             .user_agent(concat!("SkillScope/", env!("CARGO_PKG_VERSION")))
-            .tls_config(tls)
+            .tls_config(tls())
             .build()
             .new_agent();
         for (url, folder) in self.archives() {

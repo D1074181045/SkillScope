@@ -3,6 +3,8 @@ import { type ReactNode, StrictMode, useCallback, useEffect, useRef, useState } 
 import { createRoot } from "react-dom/client";
 import { type Agent, api, type Mcp, type Plan, type Preset, type Project, type Skill } from "./api";
 import { useUnmanaged } from "./GlobalImport";
+import { useAutoBackup } from "./autoBackup";
+import logo from "./logo.png";
 import { AgentMark, Icon, type IconName } from "./icons";
 import { Mcps } from "./Mcps";
 import { pendingCount } from "./Plan";
@@ -30,6 +32,8 @@ function App() {
   const [data, setData] = useState<Data>();
   const [plans, setPlans] = useState<Record<number, Plan | string>>({});
   const [busy, setBusy] = useState(false);
+  // 還原後重新建立設定頁，才會讀到新的設定。
+  const [restored, setRestored] = useState(0);
   const [message, setMessage] = useState<{ text: string; error: boolean }>();
 
   const reload = useCallback(async () => {
@@ -56,6 +60,7 @@ function App() {
   );
 
   useEffect(() => void run(async () => {}), [run]);
+  useAutoBackup(useCallback((text: string) => setMessage({ text, error: true }), []));
 
   // 每次資料更新後重新比對，讓狀態與「待套用」保持正確。
   useEffect(() => {
@@ -113,7 +118,7 @@ function App() {
     <>
       <nav>
         <h1>
-          <Icon name="layers" />
+          <img src={logo} alt="" />
           SkillScope
         </h1>
         <div className="nav-scroll">
@@ -141,7 +146,7 @@ function App() {
         {data && page === "skills" && <Skills {...data} global={global} plan={global && plans[global.id]} found={found} change={change} {...actions} />}
         {data && page === "mcps" && <Mcps mcps={data.mcps} global={global} found={found} {...actions} />}
         {data && page === "presets" && <Presets {...data} {...actions} />}
-        {data && page === "settings" && <Settings agents={agents} {...actions} />}
+        {data && page === "settings" && <Settings key={restored} agents={agents} onRestored={() => setRestored((count) => count + 1)} {...actions} />}
         {data && workspace && (
           <Workspace
             key={page}

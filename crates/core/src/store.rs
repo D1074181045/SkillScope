@@ -14,7 +14,7 @@ use crate::global::ItemStatus;
 use crate::import::{self, ImportOutcome, ImportStatus};
 use crate::model::*;
 use crate::remote::{self, RepoScan, RepoSkill};
-use crate::{IoContext, Result, git, invalid};
+use crate::{IoContext, Result, git, invalid, webdav};
 
 const SCHEMA: &str = "
 CREATE TABLE skills (
@@ -88,7 +88,20 @@ CREATE TABLE settings (
     key TEXT PRIMARY KEY,
     value INTEGER NOT NULL
 );
-PRAGMA user_version = 5;
+-- WebDAV 備份的設定，最多一列。last_hash 是上次備份時的內容，用來判斷有沒有變更。
+CREATE TABLE webdav (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    url TEXT NOT NULL,
+    username TEXT NOT NULL,
+    password TEXT NOT NULL,
+    passphrase TEXT NOT NULL,
+    keep INTEGER NOT NULL,
+    auto INTEGER NOT NULL,
+    last_at INTEGER,
+    last_hash TEXT,
+    last_error TEXT
+);
+PRAGMA user_version = 6;
 ";
 
 const UPGRADE_1: &str = "
@@ -173,6 +186,22 @@ END WHERE kind = 'mcp';
 PRAGMA user_version = 5;
 ";
 
+const UPGRADE_5: &str = "
+CREATE TABLE webdav (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    url TEXT NOT NULL,
+    username TEXT NOT NULL,
+    password TEXT NOT NULL,
+    passphrase TEXT NOT NULL,
+    keep INTEGER NOT NULL,
+    auto INTEGER NOT NULL,
+    last_at INTEGER,
+    last_hash TEXT,
+    last_error TEXT
+);
+PRAGMA user_version = 6;
+";
+
 const LINK_SKILLS: &str = "link_skills";
 /// 庫中指向目前版本的連結；專案連到這裡，更新時才不必逐一重建。
 const CURRENT: &str = "current";
@@ -190,6 +219,10 @@ pub struct App {
     conn: Mutex<Connection>,
     /// 最近一次從網址掃描的結果，等使用者選擇後匯入。
     scan: Mutex<Option<Scan>>,
+    /// 已從備份解開、等使用者確認的內容。
+    pub(crate) opened: Mutex<Option<webdav::Opened>>,
+    /// 手動與自動備份不可同時進行。
+    pub(crate) uploading: Mutex<()>,
 }
 
 struct Scan {
@@ -238,12 +271,12 @@ impl App {
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
         match conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? {
             0 => conn.execute_batch(&format!("BEGIN;{SCHEMA}COMMIT;"))?,
-            old @ 1..5 => {
-                let steps = [UPGRADE_1, UPGRADE_2, UPGRADE_3, UPGRADE_4];
+            old @ 1..6 => {
+                let steps = [UPGRADE_1, UPGRADE_2, UPGRADE_3, UPGRADE_4, UPGRADE_5];
                 let steps = steps[old as usize - 1..].concat();
                 conn.execute_batch(&format!("BEGIN;{steps}COMMIT;"))?;
             }
-            5 => {}
+            6 => {}
             _ => return invalid("資料庫由較新版本的 SkillScope 建立，請更新程式"),
         }
         let app = Self {
@@ -251,6 +284,8 @@ impl App {
             home: home.and_then(|home| dunce::canonicalize(home).ok()),
             conn: Mutex::new(conn),
             scan: Mutex::new(None),
+            opened: Mutex::new(None),
+            uploading: Mutex::new(()),
         };
         {
             let conn = app.conn();
@@ -282,6 +317,10 @@ impl App {
 
     pub(crate) fn home(&self) -> Option<&Path> {
         self.home.as_deref()
+    }
+
+    pub(crate) fn data_dir(&self) -> &Path {
+        &self.data_dir
     }
 
     pub(crate) fn backup_dir(&self) -> PathBuf {
@@ -337,7 +376,7 @@ impl App {
     }
 
     /// 以連結使用時，使用者與 Agent 的修改會直接寫進庫中；把它當成新版本，讓雜湊與內容相符。
-    fn adopt_edits(&self, conn: &Connection) -> Result<()> {
+    pub(crate) fn adopt_edits(&self, conn: &Connection) -> Result<()> {
         let mut statement = conn.prepare(
             "SELECT id, name, description, content_hash FROM skills
              WHERE 'link:' || id IN (SELECT hash FROM deployments WHERE kind = 'skill')",
@@ -871,11 +910,7 @@ impl App {
         if exists.is_some() {
             return invalid("這個專案已經加入");
         }
-        conn.execute(
-            "INSERT INTO projects (name, path) VALUES (?1, ?2)",
-            params![name, text],
-        )?;
-        Ok(conn.last_insert_rowid())
+        self.insert_project(&conn, name, text, true)
     }
 
     pub fn update_project(&self, id: i64, name: &str, git_exclude: bool) -> Result<()> {
@@ -1007,7 +1042,7 @@ fn describe(conn: &Connection, item: &remote::Candidate) -> Result<RepoSkill> {
 }
 
 /// 移到以雜湊命名的位置；已存在代表內容相同，不需重做。
-fn move_into(from: &Path, to: &Path) -> Result<()> {
+pub(crate) fn move_into(from: &Path, to: &Path) -> Result<()> {
     if files::hash_dir(to)?.as_deref() == to.file_name().and_then(|name| name.to_str()) {
         return Ok(());
     }
@@ -1154,6 +1189,7 @@ mod tests {
 
     /// 把目前的表格改回第 3 版的樣子。
     const TO_THIRD: &str = "
+        DROP TABLE webdav;
         ALTER TABLE project_mcps RENAME COLUMN agent TO tool;
         DROP TABLE agents; DROP TABLE preset_skills; DROP TABLE presets;
         DROP TABLE project_skills;

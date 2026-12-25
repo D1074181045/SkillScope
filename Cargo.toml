@@ -10,3 +10,10 @@ edition = "2024"
 codegen-units = 1
 lto = true
 strip = true
+
+# 產生金鑰刻意需要大量運算；不最佳化時，測試要等好幾秒。
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

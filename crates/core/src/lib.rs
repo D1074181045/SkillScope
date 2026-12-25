@@ -8,9 +8,12 @@ mod git;
 mod global;
 mod import;
 mod model;
+mod package;
 mod preset;
 mod remote;
 mod store;
+mod vault;
+mod webdav;
 
 pub use agent::{Agent, AgentInput};
 pub use apply::{
@@ -20,9 +23,11 @@ pub use apply::{
 pub use global::{GlobalItem, ItemStatus};
 pub use import::{ImportOutcome, ImportStatus, parse_mcp_json};
 pub use model::*;
+pub use package::{LibraryPreview, PreviewProject};
 pub use preset::Preset;
 pub use remote::{RepoScan, RepoSkill};
 pub use store::App;
+pub use webdav::{LibraryBackup, WebdavInfo, WebdavInput};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

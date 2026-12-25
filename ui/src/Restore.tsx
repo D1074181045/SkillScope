@@ -1,13 +1,10 @@
 import { useEffect, useState } from "react";
 import { type Agent, api, type BackupDetail, type BackupInfo, type BackupItem, type Project, slotLabel } from "./api";
-import { type Actions, Modal } from "./ui";
+import { type Actions, formatTime, Modal } from "./ui";
 
 const STATUS = { missing: "目前沒有，會加回", differs: "會取代目前的內容", same: "與目前相同", invalid: "無法還原" };
 
 const selectable = (item: BackupItem) => item.status === "missing" || item.status === "differs";
-
-const formatTime = (seconds: number) =>
-  new Date(seconds * 1000).toLocaleString("zh-TW", { dateStyle: "short", timeStyle: "medium" });
 
 function summary({ skills, configs }: BackupInfo) {
   const parts = [];

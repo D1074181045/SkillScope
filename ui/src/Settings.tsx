@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import { type Agent, api, type McpFormat } from "./api";
 import { AgentMark, Icon } from "./icons";
 import { type Actions, Confirm, Modal } from "./ui";
+import { Webdav } from "./Webdav";
 
-export function Settings({ agents, run, busy }: { agents: Agent[] } & Actions) {
+export function Settings({ agents, run, busy, onRestored }: { agents: Agent[]; onRestored: () => void } & Actions) {
   const [editing, setEditing] = useState<Agent | "new">();
   const [deleting, setDeleting] = useState<Agent>();
   const [link, setLink] = useState<boolean>();
@@ -110,7 +111,7 @@ export function Settings({ agents, run, busy }: { agents: Agent[] } & Actions) {
         </div>
         <p className="hint">只影響之後加入的 Skill，已加入的維持原樣。Antigravity 讀不到連結，以及共用的 .agents/skills，一律使用複製。</p>
 
-        <h3>備份</h3>
+        <h3>本機備份</h3>
         <form
           className="row"
           onSubmit={(event) => {
@@ -131,6 +132,8 @@ export function Settings({ agents, run, busy }: { agents: Agent[] } & Actions) {
         <p className="hint" id="backups-hint">
           可填 1 到 100，「全域」也算一個專案。移除或覆蓋內容時會產生一次備份。調低後不會立刻刪除，之後每次產生備份時最多清掉 2 份最舊的，刪除後無法復原。
         </p>
+
+        <Webdav run={run} busy={busy} onRestored={onRestored} />
       </div>
       {editing && <AgentDialog agent={editing === "new" ? undefined : editing} run={run} busy={busy} onClose={() => setEditing(undefined)} />}
       {deleting && (

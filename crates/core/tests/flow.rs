@@ -1250,6 +1250,8 @@ fn custom_agents_manage_their_own_mcp_file() {
         ..Default::default()
     };
     assert_eq!(env.app.apply(global, &options).unwrap().changed, 1);
+    // 同一秒內的備份沒有先後順序，趁只有一份時先記下。
+    let first = env.app.backups(global).unwrap().remove(0);
     assert_eq!(env.apply().changed, 1);
     assert!(env.read(".mine/mcp.json").contains("local"));
     assert!(env.app.delete_agent(&key).is_err());
@@ -1267,8 +1269,6 @@ fn custom_agents_manage_their_own_mcp_file() {
     save(None, input("別的", Some(Tool::Omp), "", ".mine/mcp.json")).unwrap();
 
     // 位置改過之後，仍還原得回原本的檔案。
-    let backups = env.app.backups(global).unwrap();
-    let first = &backups.last().unwrap();
     assert_eq!(first.configs, [".mine/mcp.json"]);
     let chosen = ["mcp:claude:.mine/mcp.json:local".to_owned()];
     let report = env.app.restore(global, &first.id, &chosen, false).unwrap();

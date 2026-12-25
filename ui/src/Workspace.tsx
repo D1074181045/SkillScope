@@ -21,6 +21,7 @@ import { Restore } from "./Restore";
 import { Names, type Selection, SelectionBar, useSelection } from "./selection";
 import type { Change } from "./skillChange";
 import { type Actions, Confirm, matches, Modal } from "./ui";
+import { RowHead, useView, type View, ViewSwitch } from "./view";
 
 interface Props extends Actions {
   project: Project;
@@ -54,6 +55,7 @@ export function Workspace(props: Props) {
   const [preset, setPreset] = useState<Preset>();
   const [removing, setRemoving] = useState<{ skills: Skill[]; agents: Agent[] }>();
   const [query, setQuery] = useState("");
+  const [view, setView] = useView();
   const local = useUnmanaged(project.global ? undefined : project.id, skills);
   const all = project.global ? props.found : local;
   const found = agent ? all.filter((item) => (item.kind === "skill" ? item.location.startsWith(`${agent.global_dir}/`) : item.location === agent.global_mcp?.path)) : all;
@@ -78,6 +80,7 @@ export function Workspace(props: Props) {
   return (
     <section className="detail">
       <Heading project={project} agent={agent} count={active.length} run={run} busy={busy}>
+        <ViewSwitch view={view} onChange={setView} />
         <button disabled={busy || !project.exists} onClick={() => setDialog("restore")}>
           <Icon name="undo" />
           還原
@@ -144,10 +147,12 @@ export function Workspace(props: Props) {
           </div>
         </div>}
         {!mcpOnly && active.length === 0 && <p className="empty">{skills.length === 0 ? "Skill 庫是空的，先到「Skill 庫」上傳。" : "還沒有加入 Skill。"}</p>}
-        <ul className="cards">
+        <ul className={view}>
+          {view === "rows" && visible.length > 0 && <RowHead detail="說明" />}
           {visible.map((skill) => (
             <SkillCard
               key={skill.id}
+              view={view}
               skill={skill}
               agent={agent}
               agents={shown}
@@ -161,6 +166,7 @@ export function Workspace(props: Props) {
           ))}
         </ul>
         <McpList
+          view={view}
           project={project}
           global={props.global}
           agent={agent}
@@ -347,6 +353,7 @@ function worst(items: PlanItem[]) {
 }
 
 function SkillCard(props: {
+  view: View;
   skill: Skill;
   agent?: Agent;
   agents: Agent[];
@@ -361,29 +368,55 @@ function SkillCard(props: {
   const { skill, agent, agents, global, chosen, items, busy, selection } = props;
   const mine = agent ? items.filter((item) => agentReads(agent, global).includes(item.slot)) : items;
   const state = worst(mine);
+  const check = selection && <input type="checkbox" aria-label={skill.name} checked={selection.has(skill)} onChange={(event) => selection.pick(skill, event)} />;
+  const close = !selection && (
+    <button className="quiet square" aria-label={`移除 ${skill.name}`} title={agent ? `從 ${agent.name} 移除` : "從所有 Agent 移除"} disabled={busy} onClick={() => props.onChange(agent ? [agent.key] : chosen, false)}>
+      <Icon name="close" />
+    </button>
+  );
+  const tags = (
+    <span className="row">
+      {state && <span className={`tag ${state}`}>{STATUS[state]}</span>}
+      {mine.some((item) => item.linked) && <span className="tag">連結</span>}
+    </span>
+  );
+  const switches = agent ? (
+    <span>{agent.name}</span>
+  ) : (
+    <span inert={!!selection}>
+      <AgentSwitches agents={agents} global={global} chosen={chosen} items={items} label={skill.name} busy={busy} onChange={(key, on) => props.onChange([key], on)} />
+    </span>
+  );
+  if (props.view === "rows") {
+    const cells = (
+      <>
+        <span className="name">
+          {check}
+          <Tile kind="skill" />
+          <strong>{skill.name}</strong>
+        </span>
+        <div className="about">
+          <p title={skill.description}>{skill.description}</p>
+        </div>
+        {tags}
+        {switches}
+        {close}
+      </>
+    );
+    return <li>{selection ? <label className="item-row selectable">{cells}</label> : <div className="item-row">{cells}</div>}</li>;
+  }
   const content = (
     <>
       <div className="top">
-        {selection && <input type="checkbox" aria-label={skill.name} checked={selection.has(skill)} onChange={(event) => selection.pick(skill, event)} />}
+        {check}
         <Tile kind="skill" />
         <strong title={skill.name}>{skill.name}</strong>
-        {!selection && (
-          <button className="quiet square" aria-label={`移除 ${skill.name}`} title={agent ? `從 ${agent.name} 移除` : "從所有 Agent 移除"} disabled={busy} onClick={() => props.onChange(agent ? [agent.key] : chosen, false)}>
-            <Icon name="close" />
-          </button>
-        )}
+        {close}
       </div>
       <p title={skill.description}>{skill.description}</p>
       <div className="row spread">
-        <span className="row">
-          {state && <span className={`tag ${state}`}>{STATUS[state]}</span>}
-          {mine.some((item) => item.linked) && <span className="tag">連結</span>}
-        </span>
-        {!agent && (
-          <span inert={!!selection}>
-            <AgentSwitches agents={agents} global={global} chosen={chosen} items={items} label={skill.name} busy={busy} onChange={(key, on) => props.onChange([key], on)} />
-          </span>
-        )}
+        {tags}
+        {!agent && switches}
       </div>
     </>
   );
@@ -565,8 +598,8 @@ function mcpSource(agent: Agent, agents: Agent[], chosen: string[], global: bool
     .find((path) => path && reads.includes(path));
 }
 
-function McpList(props: { project: Project; global?: Project; agent?: Agent; agents: Agent[]; mcps: Mcp[]; items: PlanItem[] } & Actions) {
-  const { project, agent, agents, mcps, run, busy } = props;
+function McpList(props: { view: View; project: Project; global?: Project; agent?: Agent; agents: Agent[]; mcps: Mcp[]; items: PlanItem[] } & Actions) {
+  const { view, project, agent, agents, mcps, run, busy } = props;
   const chosen = (mcp: Mcp, from: Project = project) => from.mcps.filter((choice) => choice.mcp_id === mcp.id).map((choice) => choice.agent);
   const usable = (item: Agent) => item.visible && mcpFile(item, project.global);
   // 改為不顯示或不再管理 MCP 的 Agent 若仍在使用，還是要看得到才能關閉。
@@ -577,7 +610,8 @@ function McpList(props: { project: Project; global?: Project; agent?: Agent; age
     <>
       <h3>MCP</h3>
       {mcps.length === 0 && <p className="empty">MCP 庫是空的，先到「MCP 庫」新增。</p>}
-      <ul className="cards">
+      <ul className={view}>
+        {view === "rows" && mcps.length > 0 && <RowHead detail="連線方式" />}
         {mcps.map((mcp) => {
           const keys = chosen(mcp);
           const files = shown.map((item) => mcpFile(item, project.global)?.path);
@@ -585,38 +619,59 @@ function McpList(props: { project: Project; global?: Project; agent?: Agent; age
           const state = worst(items) ?? (items.length > 0 ? "remove" : undefined);
           const inherited = props.global ? chosen(mcp, props.global) : [];
           const wins = inherited.filter((key) => PROJECT_WINS.includes(key));
-          return (
+          const command = mcp.transport === "stdio" ? mcp.command : `${mcp.transport.toUpperCase()} · ${mcp.url.split("?")[0]}`;
+          const tag = state && <span className={`tag ${state}`}>{STATUS[state]}</span>;
+          const elsewhere = inherited.length > 0 && (
+            <small title={wins.length > 0 ? `同名時，${wins.map(name).join("、")} 使用專案版本` : undefined}>全域已啟用：{inherited.map(name).join("、")}</small>
+          );
+          const switches = (
+            <span className="agent-switches" role="group" aria-label={`${mcp.name} 的 Agent`}>
+              {shown.map((item) => {
+                const on = keys.includes(item.key);
+                const from = on ? undefined : mcpSource(item, agents, keys, project.global);
+                const blocked = on ? "" : !usable(item) ? "這裡沒有設定 MCP 設定檔" : mcp.transport === "sse" && !item.sse ? "不支援 SSE" : "";
+                const note = on ? "已勾選，點一下取消" : from ? `沒有勾選，但會從 ${from} 讀到` : blocked || "點一下勾選";
+                return (
+                  <button
+                    key={item.key}
+                    className={from ? "reached" : undefined}
+                    aria-pressed={on}
+                    aria-label={`${item.name}：${note}`}
+                    title={`${item.name}：${note}`}
+                    disabled={busy || !!blocked}
+                    onClick={() => void run(() => api.setMcp(project.id, { mcp_id: mcp.id, agent: item.key }, !on))}
+                  >
+                    <AgentMark id={item.key} name={item.name} />
+                  </button>
+                );
+              })}
+            </span>
+          );
+          return view === "rows" ? (
+            <li key={mcp.id}>
+              <div className="item-row">
+                <span className="name">
+                  <Tile kind="mcp" />
+                  <strong>{mcp.name}</strong>
+                </span>
+                <div className="about">
+                  <p title={command}>{command}</p>
+                  {elsewhere}
+                </div>
+                <span className="row">{tag}</span>
+                {switches}
+              </div>
+            </li>
+          ) : (
             <li key={mcp.id} className="card skill-card">
               <div className="top">
                 <Tile kind="mcp" />
                 <strong title={mcp.name}>{mcp.name}</strong>
-                {state && <span className={`tag ${state}`}>{STATUS[state]}</span>}
+                {tag}
               </div>
-              <p>{mcp.transport === "stdio" ? mcp.command : `${mcp.transport.toUpperCase()} · ${mcp.url.split("?")[0]}`}</p>
-              {inherited.length > 0 && (
-                <small title={wins.length > 0 ? `同名時，${wins.map(name).join("、")} 使用專案版本` : undefined}>全域已啟用：{inherited.map(name).join("、")}</small>
-              )}
-              <span className="agent-switches" role="group" aria-label={`${mcp.name} 的 Agent`}>
-                {shown.map((item) => {
-                  const on = keys.includes(item.key);
-                  const from = on ? undefined : mcpSource(item, agents, keys, project.global);
-                  const blocked = on ? "" : !usable(item) ? "這裡沒有設定 MCP 設定檔" : mcp.transport === "sse" && !item.sse ? "不支援 SSE" : "";
-                  const note = on ? "已勾選，點一下取消" : from ? `沒有勾選，但會從 ${from} 讀到` : blocked || "點一下勾選";
-                  return (
-                    <button
-                      key={item.key}
-                      className={from ? "reached" : undefined}
-                      aria-pressed={on}
-                      aria-label={`${item.name}：${note}`}
-                      title={`${item.name}：${note}`}
-                      disabled={busy || !!blocked}
-                      onClick={() => void run(() => api.setMcp(project.id, { mcp_id: mcp.id, agent: item.key }, !on))}
-                    >
-                      <AgentMark id={item.key} name={item.name} />
-                    </button>
-                  );
-                })}
-              </span>
+              <p>{command}</p>
+              {elsewhere}
+              {switches}
             </li>
           );
         })}
