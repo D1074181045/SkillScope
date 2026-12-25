@@ -8,7 +8,7 @@ import { type Actions, Confirm, Modal, UsedBy } from "./ui";
 const TRANSPORTS: { id: Transport; label: string; note?: string }[] = [
   { id: "stdio", label: "stdio（本機程式）" },
   { id: "http", label: "HTTP（遠端）" },
-  { id: "sse", label: "SSE（遠端）", note: "，僅 Claude Code 支援" },
+  { id: "sse", label: "SSE（遠端）", note: "，Codex、Antigravity 與 Vibe 不支援" },
 ];
 
 const EMPTY: McpInput = {

@@ -136,7 +136,7 @@ export function Restore({ project, agents, run, busy, onClose }: { project: Proj
           </ul>
         </>
       )}
-      {project.global && chosen.some((item) => item.kind === "mcp" && item.slot === "claude") && (
+      {project.global && chosen.some((item) => item.kind === "mcp" && item.target === ".claude.json") && (
         <p className="notice warning">~/.claude.json 也存有 Claude Code 自己的狀態，執行中會一直改寫。建議先關閉 Claude Code 再還原。</p>
       )}
       {!project.global && secrets.length > 0 && !needsConsent && (

@@ -88,12 +88,22 @@ impl Env {
         agents
     }
 
-    fn enable_mcp(&self, mcp_id: i64, tools: &[Tool], on: bool) {
-        for &tool in tools {
-            self.app
-                .set_mcp(self.id, McpChoice { mcp_id, tool }, on)
-                .unwrap();
+    /// 開關 MCP；套用前不會寫入。
+    fn set_mcp(&self, project: i64, mcp_id: i64, agents: &[&str], on: bool) {
+        for &agent in agents {
+            let agent = agent.to_owned();
+            let choice = McpChoice { mcp_id, agent };
+            self.app.set_mcp(project, &choice, on).unwrap();
         }
+    }
+
+    fn enable_mcp(&self, mcp_id: i64, tools: &[Tool], on: bool) {
+        let agents: Vec<_> = tools.iter().map(|tool| tool.as_str()).collect();
+        self.set_mcp(self.id, mcp_id, &agents, on);
+    }
+
+    fn json(&self, path: &Path) -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
     }
 
     fn apply(&self) -> ApplyReport {
@@ -193,7 +203,8 @@ fn full_cycle_leaves_nothing_behind() {
     let report = env.apply();
     assert_eq!(
         (report.changed, report.skipped, report.errors.len()),
-        (8, 0, 0)
+        // 七個 Agent，Claude Code 與 Copilot 共用一個設定檔。
+        (12, 0, 0)
     );
     assert_eq!(env.read(".claude/skills/demo/scripts/run.py"), "print(1)");
     assert!(env.has(".agents/skills/demo/SKILL.md"));
@@ -399,7 +410,7 @@ fn keys(env: &Env, id: i64, backup: &str) -> Vec<(String, BackupStatus)> {
 fn restores_selected_items_from_backup() {
     let env = Env::new();
     let skill = "skill:.claude/skills:demo".to_owned();
-    let mine = "mcp:claude:local".to_owned();
+    let mine = "mcp:claude:.mcp.json:local".to_owned();
     let id = env.skill("demo", "v1");
     env.enable_skill(id, "claude", true);
     write(
@@ -432,9 +443,14 @@ fn restores_selected_items_from_backup() {
         [
             (skill.clone(), BackupStatus::Differs),
             (mine.clone(), BackupStatus::Differs),
-            ("mcp:claude:keep".to_owned(), BackupStatus::Same),
+            ("mcp:claude:.mcp.json:keep".to_owned(), BackupStatus::Same),
         ]
     );
+    // 早期的備份沒有記錄設定檔，仍要找得到。
+    let noted = format!("data/backups/{}/{backup}/.skillscope-mcp.json", env.id);
+    fs::remove_file(env.root.join(noted)).unwrap();
+    assert_eq!(env.app.backups(env.id).unwrap()[0].configs, [".mcp.json"]);
+    assert_eq!(keys(&env, env.id, backup).len(), 3);
     // 套用後才加入的其他設定不受影響。
     let text = env
         .read(".mcp.json")
@@ -515,7 +531,7 @@ fn restoring_tracked_secrets_needs_consent() {
     plain.env.clear();
     let mcp = env.app.save_mcp(None, plain).unwrap();
     env.enable_mcp(mcp, &[Tool::Claude], true);
-    let key = "mcp:claude:local".to_owned();
+    let key = "mcp:claude:.mcp.json:local".to_owned();
     env.resolve(&key, Resolution::Overwrite);
     let backup = env.app.backups(env.id).unwrap()[0].id.clone();
     let detail = env.app.backup_items(env.id, &backup).unwrap();
@@ -534,20 +550,16 @@ fn restores_global_entries_for_every_tool() {
     write(&env.home(".codex/config.toml"), "model = \"x\" # 註解\n");
     let global = env.global().id;
     let mcp = env.app.save_mcp(None, stdio("local")).unwrap();
-    for &tool in Tool::ALL {
-        env.app
-            .set_mcp(global, McpChoice { mcp_id: mcp, tool }, true)
-            .unwrap();
-    }
+    env.set_mcp(global, mcp, &EVERY, true);
     env.apply_global();
     let before = env.read_home(".codex/config.toml");
     env.app.delete_mcp(mcp).unwrap();
-    assert_eq!(env.apply_global().changed, 4);
+    assert_eq!(env.apply_global().changed, 7);
     assert!(!env.read_home(".codex/config.toml").contains("local"));
 
     let backup = env.app.backups(global).unwrap()[0].id.clone();
     let items = keys(&env, global, &backup);
-    assert_eq!(items.len(), 4);
+    assert_eq!(items.len(), 7);
     assert!(
         items
             .iter()
@@ -555,7 +567,7 @@ fn restores_global_entries_for_every_tool() {
     );
     let chosen: Vec<_> = items.into_iter().map(|(key, _)| key).collect();
     let report = env.app.restore(global, &backup, &chosen, false).unwrap();
-    assert_eq!((report.changed, report.errors.len()), (4, 0), "{report:?}");
+    assert_eq!((report.changed, report.errors.len()), (7, 0), "{report:?}");
     assert_eq!(env.read_home(".codex/config.toml"), before);
     let text = env.read_home(".claude.json");
     assert!(text.contains("\"local\"") && text.contains("0.12345678901234567890"));
@@ -732,7 +744,7 @@ fn git_exclude_and_tracked_secrets() {
         allow_tracked_secrets: true,
         ..Default::default()
     };
-    assert_eq!(env.app.apply(env.id, &options).unwrap().changed, 4);
+    assert_eq!(env.app.apply(env.id, &options).unwrap().changed, 6);
 }
 
 #[test]
@@ -767,6 +779,7 @@ fn custom_agents_and_folder_changes() {
         name: name.into(),
         global_dir: global.into(),
         project_dir: project.into(),
+        ..Default::default()
     };
     let save = |key, item| env.app.save_agent(key, &item);
     let key = save(None, input("我的", "", ".mine/skills")).unwrap();
@@ -1036,20 +1049,256 @@ fn parses_common_mcp_json() {
 }
 
 #[test]
-fn sse_only_for_claude() {
+fn sse_only_for_supported_agents() {
     let env = Env::new();
     let mut input = http("s");
     input.transport = Transport::Sse;
     let mcp = env.app.save_mcp(None, input).unwrap();
-    env.enable_mcp(mcp, &[Tool::Claude], true);
-    let choice = McpChoice {
-        mcp_id: mcp,
-        tool: Tool::Codex,
+    env.set_mcp(env.id, mcp, &["claude", "copilot", "gemini", "omp"], true);
+    for agent in ["codex", "antigravity", "vibe"] {
+        let choice = McpChoice {
+            mcp_id: mcp,
+            agent: agent.into(),
+        };
+        assert!(env.app.set_mcp(env.id, &choice, true).is_err());
+    }
+
+    // 改成 SSE 時，不支援的 Agent 會一併關閉。
+    let mcp = env.app.save_mcp(None, http("h")).unwrap();
+    env.set_mcp(env.id, mcp, &EVERY, true);
+    let mut input = http("h");
+    input.transport = Transport::Sse;
+    env.app.save_mcp(Some(mcp), input).unwrap();
+    let project = env.app.project(env.id).unwrap();
+    assert_eq!(
+        project
+            .mcps
+            .iter()
+            .filter(|item| item.mcp_id == mcp)
+            .count(),
+        4
+    );
+    assert!(env.app.plan(env.id).unwrap().errors.is_empty());
+}
+
+#[test]
+fn writes_each_agent_in_its_own_format() {
+    let env = Env::new();
+    let global = env.global().id;
+    let mut local = stdio("local");
+    local.cwd = "C:/work".into();
+    let local = env.app.save_mcp(None, local).unwrap();
+    let remote = env.app.save_mcp(None, http("remote")).unwrap();
+    let mut sse = http("sse");
+    sse.transport = Transport::Sse;
+    let sse = env.app.save_mcp(None, sse).unwrap();
+    // 工具自己的其他設定要原樣保留。
+    let gemini = r#"{"security":{"auth":1},"mcpServers":{"mine":{"command":"x","timeout":5}}}"#;
+    write(&env.home(".gemini/settings.json"), gemini);
+    for mcp in [local, remote, sse] {
+        env.set_mcp(global, mcp, &["copilot", "gemini", "omp"], true);
+    }
+    let report = env.apply_global();
+    assert_eq!((report.changed, report.errors.len()), (9, 0), "{report:?}");
+
+    let servers = |path: &str| env.json(&env.home(path))["mcpServers"].clone();
+    let copilot = servers(".copilot/mcp-config.json");
+    let gemini = servers(".gemini/settings.json");
+    let omp = servers(".omp/agent/mcp.json");
+    for name in ["local", "remote", "sse"] {
+        assert_eq!(copilot[name]["tools"], serde_json::json!(["*"]));
+        assert!(omp[name].get("tools").is_none() && gemini[name].get("tools").is_none());
+    }
+    for list in [&copilot, &gemini, &omp] {
+        assert_eq!(list["local"]["cwd"], "C:/work");
+        assert_eq!(list["remote"]["type"], "http");
+        assert_eq!(list["remote"]["headers"]["Authorization"], "Bearer x");
+        assert_eq!(list["sse"]["type"], "sse");
+    }
+    assert_eq!(omp["local"]["type"], "stdio");
+    assert!(gemini["local"].get("type").is_none());
+    assert_eq!(gemini["mine"]["timeout"], 5);
+    assert_eq!(
+        env.json(&env.home(".gemini/settings.json"))["security"]["auth"],
+        1
+    );
+}
+
+#[test]
+fn claude_and_copilot_share_the_project_file() {
+    let env = Env::new();
+    write(
+        &env.project.join(".github/mcp.json"),
+        r#"{"mcpServers":{"team":{"command":"x"}}}"#,
+    );
+    let mcp = env.app.save_mcp(None, stdio("local")).unwrap();
+    env.set_mcp(env.id, mcp, &["claude", "copilot"], true);
+    let plan = env.app.plan(env.id).unwrap();
+    assert_eq!(plan.items.len(), 1, "{plan:?}");
+    // Copilot 之後會忽略團隊原有的設定檔，要先提醒。
+    let note = plan.items[0].note.as_deref().unwrap_or("");
+    assert!(note.contains(".github/mcp.json"), "{note}");
+    assert_eq!(env.apply().changed, 1);
+    let written = env.read(".mcp.json");
+    assert!(env.app.plan(env.id).unwrap().items[0].note.is_none());
+
+    // 還有一個 Agent 在用就不移除。
+    env.set_mcp(env.id, mcp, &["claude"], false);
+    assert_eq!(env.apply().changed, 0);
+    assert_eq!(env.read(".mcp.json"), written);
+    env.set_mcp(env.id, mcp, &["copilot"], false);
+    assert_eq!(env.apply().changed, 1);
+    assert!(!env.has(".mcp.json") && env.has(".github/mcp.json"));
+
+    // 沒有 mcpServers 的寫法，加入後會讓原有的項目失效。
+    let bare = r#"{"team":{"type":"local","command":"x"}}"#;
+    write(&env.project.join(".mcp.json"), bare);
+    env.set_mcp(env.id, mcp, &["copilot"], true);
+    let report = env.apply();
+    assert_eq!((report.changed, report.errors.len()), (0, 1), "{report:?}");
+    assert_eq!(env.read(".mcp.json"), bare);
+}
+
+#[test]
+fn imports_mcps_of_new_agents() {
+    let env = Env::new();
+    let global = env.global().id;
+    let copilot = r#"{"mcpServers":{"all":{"type":"local","command":"a","args":[],"tools":["*"]},"some":{"type":"http","url":"https://e.com/m","tools":["one"]}}}"#;
+    write(&env.home(".copilot/mcp-config.json"), copilot);
+    let gemini = r#"{"mcpServers":{"slow":{"httpUrl":"https://e.com/s","timeout":5}}}"#;
+    write(&env.home(".gemini/settings.json"), gemini);
+    let items = env.app.scan_unmanaged(global).unwrap();
+    let message = |name: &str| {
+        let item = items.iter().find(|item| item.name == name);
+        item.unwrap_or_else(|| panic!("{items:#?}")).message.clone()
     };
-    assert!(env.app.set_mcp(env.id, choice, true).is_err());
+    assert_eq!(message("all"), None);
+    assert!(message("some").unwrap().contains("tools"));
+    assert!(message("slow").unwrap().contains("timeout"));
+    let keys: Vec<_> = items.iter().map(|item| item.key.clone()).collect();
+    let outcomes = env.app.collect(global, &keys).unwrap();
+    assert!(
+        outcomes
+            .iter()
+            .all(|item| item.status == ImportStatus::Added)
+    );
+
+    // 只統一寫法；使用者限制的工具與逾時設定仍要保留。
+    let report = env.apply_global();
+    assert!(
+        report.errors.is_empty() && report.skipped == 0,
+        "{report:?}"
+    );
+    let servers = |path: &str| env.json(&env.home(path))["mcpServers"].clone();
+    let copilot = servers(".copilot/mcp-config.json");
+    assert_eq!(copilot["all"]["tools"], serde_json::json!(["*"]));
+    assert_eq!(copilot["some"]["tools"], serde_json::json!(["one"]));
+    let slow = servers(".gemini/settings.json")["slow"].clone();
+    assert_eq!(
+        (&slow["timeout"], &slow["type"]),
+        (&5.into(), &"http".into())
+    );
+    assert!(slow.get("httpUrl").is_none());
+}
+
+#[test]
+fn custom_agents_manage_their_own_mcp_file() {
+    let env = Env::new();
+    let global = env.global().id;
+    let input = |name: &str, format, global: &str, project: &str| AgentInput {
+        name: name.into(),
+        mcp_format: format,
+        global_mcp: global.into(),
+        project_mcp: project.into(),
+        ..Default::default()
+    };
+    let save = |key, item| env.app.save_agent(key, &item);
+    let claude = Some(Tool::Claude);
+    for (format, global, project) in [
+        (None, "", ""),
+        (None, "~/.mine/mcp.json", ""),
+        (claude, "", ""),
+        (claude, "../mcp.json", ""),
+        (claude, "", ".mine/mcp.toml"),
+        (Some(Tool::Codex), "", ".mine/mcp.json"),
+        // 內建 Agent 已經以其他格式使用同一個檔案。
+        (Some(Tool::Copilot), "", ".MCP.json"),
+    ] {
+        assert!(
+            save(None, input("壞", format, global, project)).is_err(),
+            "{global} {project}"
+        );
+    }
+    let key = save(
+        None,
+        input("我的", claude, "~/.mine/mcp.json", ".mine/mcp.json"),
+    )
+    .unwrap();
+    let mcp = env.app.save_mcp(None, stdio("local")).unwrap();
+    write(
+        &env.home(".mine/mcp.json"),
+        r#"{"mcpServers":{"local":{"command":"mine"}}}"#,
+    );
+    env.set_mcp(global, mcp, &[&key], true);
+    env.set_mcp(env.id, mcp, &[&key], true);
+    let options = ApplyOptions {
+        resolutions: [(
+            "mcp:claude:.mine/mcp.json:local".into(),
+            Resolution::Overwrite,
+        )]
+        .into(),
+        ..Default::default()
+    };
+    assert_eq!(env.app.apply(global, &options).unwrap().changed, 1);
+    assert_eq!(env.apply().changed, 1);
+    assert!(env.read(".mine/mcp.json").contains("local"));
+    assert!(env.app.delete_agent(&key).is_err());
+
+    // 改了位置，舊檔中的項目要清得掉；清掉之前不能換格式使用同一個檔案。
+    save(
+        Some(&key),
+        input("我的", claude, "~/.new/mcp.json", ".new/mcp.json"),
+    )
+    .unwrap();
+    assert!(save(None, input("別的", Some(Tool::Omp), "", ".mine/mcp.json")).is_err());
+    assert_eq!(env.apply().changed, 2);
+    assert!(env.has(".new/mcp.json") && !env.has(".mine/mcp.json"));
+    assert_eq!(env.apply_global().changed, 2);
+    save(None, input("別的", Some(Tool::Omp), "", ".mine/mcp.json")).unwrap();
+
+    // 位置改過之後，仍還原得回原本的檔案。
+    let backups = env.app.backups(global).unwrap();
+    let first = &backups.last().unwrap();
+    assert_eq!(first.configs, [".mine/mcp.json"]);
+    let chosen = ["mcp:claude:.mine/mcp.json:local".to_owned()];
+    let report = env.app.restore(global, &first.id, &chosen, false).unwrap();
+    assert_eq!((report.changed, report.errors.len()), (1, 0), "{report:?}");
+    assert!(env.read_home(".mine/mcp.json").contains("mine"));
+
+    // 設定檔留空就不再管理，已寫入的會列為移除。
+    let none = AgentInput {
+        project_dir: ".new/skills".into(),
+        ..input("我的", claude, "", "")
+    };
+    save(Some(&key), none).unwrap();
+    assert_eq!(env.apply().changed, 1);
+    assert!(!env.has(".new/mcp.json"));
+    env.set_mcp(env.id, mcp, &[&key], false);
+    env.set_mcp(global, mcp, &[&key], false);
+    env.app.delete_agent(&key).unwrap();
 }
 
 // ---- 全域 ----
+
+const EVERY: [&str; 7] = [
+    "claude",
+    "codex",
+    "antigravity",
+    "vibe",
+    "copilot",
+    "gemini",
+    "omp",
+];
 
 impl Env {
     fn global(&self) -> Project {
@@ -1103,26 +1352,14 @@ fn global_cycle_keeps_other_settings() {
     let global = env.global().id;
     let skill = env.skill("demo", "v1");
     let mcp = env.app.save_mcp(None, stdio("local")).unwrap();
-    let agents = [
-        "claude",
-        "codex",
-        "antigravity",
-        "vibe",
-        "copilot",
-        "gemini",
-        "omp",
-    ];
+    let agents = EVERY;
     let result = env.change(global, &[skill], &agents, true, &[]);
     assert_eq!(result.report.changed, 7, "{result:?}");
-    for &tool in Tool::ALL {
-        env.app
-            .set_mcp(global, McpChoice { mcp_id: mcp, tool }, true)
-            .unwrap();
-    }
+    env.set_mcp(global, mcp, &agents, true);
     let plan = env.app.plan(global).unwrap();
-    assert_eq!(plan.secret_files.len(), 4);
+    assert_eq!(plan.secret_files.len(), 7);
     let report = env.apply_global();
-    assert_eq!((report.changed, report.errors.len()), (4, 0), "{report:?}");
+    assert_eq!((report.changed, report.errors.len()), (7, 0), "{report:?}");
     for path in [
         ".claude/skills/demo/SKILL.md",
         ".codex/skills/demo/SKILL.md",
@@ -1158,12 +1395,8 @@ fn global_cycle_keeps_other_settings() {
 
     let result = env.change(global, &[skill], &agents, false, &[]);
     assert_eq!(result.report.changed, 7, "{result:?}");
-    for &tool in Tool::ALL {
-        env.app
-            .set_mcp(global, McpChoice { mcp_id: mcp, tool }, false)
-            .unwrap();
-    }
-    assert_eq!(env.apply_global().changed, 4);
+    env.set_mcp(global, mcp, &agents, false);
+    assert_eq!(env.apply_global().changed, 7);
     assert_eq!(env.read_home(".claude.json"), CLAUDE_JSON);
     assert_eq!(
         env.read_home(".codex/config.toml"),

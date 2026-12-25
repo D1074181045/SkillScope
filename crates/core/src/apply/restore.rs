@@ -68,10 +68,9 @@ impl App {
                         .map(|(name, _)| name),
                 );
             }
-            let configs: Vec<_> = Tool::ALL
-                .iter()
-                .filter(|tool| files::exists(&dir.join(backup_path(**tool, project.global))))
-                .map(|tool| config::config_path(*tool, project.global).to_owned())
+            let configs: Vec<_> = config_files(&dir, project.global)?
+                .into_iter()
+                .map(|file| file.path)
                 .collect();
             if skills.is_empty() && configs.is_empty() {
                 continue;
@@ -147,11 +146,11 @@ impl App {
             store::read_backups_kept(&conn)? as usize,
         );
         current.source = Some(source);
-        let mut configs: BTreeMap<Tool, Vec<Step>> = BTreeMap::new();
+        let mut configs: BTreeMap<McpFile, Vec<Step>> = BTreeMap::new();
         for step in steps {
             let target = &step.item.target;
             match &step.key.0 {
-                Slot::Mcp(tool) => configs.entry(*tool).or_default().push(step),
+                Slot::Mcp(file) => configs.entry(file.clone()).or_default().push(step),
                 Slot::Skill(_) => {
                     match self.deploy_skill(&root.join(target), &step, &mut current) {
                         Ok(_) => report.changed += 1,
@@ -163,11 +162,11 @@ impl App {
                 }
             }
         }
-        for (tool, steps) in configs {
-            match save_config(&project, tool, &steps, &mut current) {
+        for (file, steps) in configs {
+            match save_config(&project, &file, &steps, &mut current) {
                 Ok(()) => report.changed += steps.len(),
                 Err(error) => report.errors.push(FileError {
-                    target: config::config_path(tool, project.global).to_owned(),
+                    target: file.path,
                     message: error.to_string(),
                 }),
             }
@@ -198,7 +197,7 @@ impl App {
         for folder in skill_folders(&self.known_folders(conn)?, dir)? {
             for (name, path) in entries(&dir.join(&folder))? {
                 let slot = Slot::Skill(folder.clone());
-                let target = slot.target(&name, project.global);
+                let target = slot.target(&name);
                 // 備份連結時只保留連結本身，不知道原本的內容是否還在。
                 let is_dir = fs::symlink_metadata(&path).at(&path)?.is_dir();
                 let content = if is_dir {
@@ -217,9 +216,9 @@ impl App {
                 found.push(describe(slot, name, target, content, None));
             }
         }
-        for &tool in Tool::ALL {
-            let path = dir.join(backup_path(tool, project.global));
-            let target = config::config_path(tool, project.global);
+        for file in config_files(dir, project.global)? {
+            let path = dir.join(backup_path(&file, project.global));
+            let target = file.path.as_str();
             let old = files::read_optional(&path).and_then(|text| match text {
                 None => Ok(Vec::new()),
                 Some(text) if project.global => {
@@ -230,7 +229,7 @@ impl App {
                     }
                 }
                 Some(text) => {
-                    let file = ConfigFile::parse(tool, &text)?;
+                    let file = ConfigFile::parse(file.format, &text)?;
                     let names = file.names().into_iter();
                     Ok(names
                         .filter_map(|name| file.get(&name).map(|entry| (name, entry)))
@@ -243,7 +242,7 @@ impl App {
                     let name = target.to_owned();
                     let content = Err(error);
                     found.push(describe(
-                        Slot::Mcp(tool),
+                        Slot::Mcp(file.clone()),
                         name,
                         target.into(),
                         content,
@@ -255,9 +254,7 @@ impl App {
             if old.is_empty() {
                 continue;
             }
-            let now = files::read_optional(&root.join(target))
-                .and_then(|text| ConfigFile::parse(tool, text.as_deref().unwrap_or("")))
-                .map_err(|error| error.to_string());
+            let now = read_config(root, &file).map_err(|error| error.to_string());
             for (name, entry) in old {
                 let note = self
                     .has_missing_asset(&entry)
@@ -275,7 +272,7 @@ impl App {
                     Err(message) => invalid(format!("目前的設定檔無法讀取：{message}")),
                 };
                 found.push(describe(
-                    Slot::Mcp(tool),
+                    Slot::Mcp(file.clone()),
                     name,
                     target.into(),
                     content,
@@ -320,7 +317,7 @@ fn describe(
     let mut item = BackupItem {
         key: format!("{kind}:{slot_name}:{name}"),
         kind,
-        slot: slot_name.to_owned(),
+        slot: slot_name.clone(),
         name: name.clone(),
         target: target.clone(),
         status: BackupStatus::Invalid,
@@ -351,7 +348,7 @@ fn describe(
         item: PlanItem {
             key: item.key.clone(),
             kind,
-            slot: slot_name.to_owned(),
+            slot: slot_name,
             name: name.clone(),
             target,
             action,
@@ -392,13 +389,27 @@ fn may_hold_secret(entry: &Value) -> bool {
 }
 
 /// 備份中的設定檔；全域只備份被取代的項目。
-fn backup_path(tool: Tool, global: bool) -> String {
-    let target = config::config_path(tool, global);
+fn backup_path(file: &McpFile, global: bool) -> String {
     if global {
-        format!("{target}.entries.json")
+        format!("{}.entries.json", file.path)
     } else {
-        target.to_owned()
+        file.path.clone()
     }
+}
+
+/// 備份中的設定檔。早期的備份沒有記錄，只可能是內建的位置。
+fn config_files(dir: &Path, global: bool) -> Result<BTreeSet<McpFile>> {
+    let noted = files::read_optional(&dir.join(BACKUP_CONFIGS))?
+        .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok());
+    let mut configs: BTreeSet<McpFile> = match noted {
+        Some(list) => list.iter().filter_map(|file| file.parse().ok()).collect(),
+        None => Tool::ALL
+            .iter()
+            .map(|tool| config::builtin_file(*tool, global))
+            .collect(),
+    };
+    configs.retain(|file| files::exists(&dir.join(backup_path(file, global))));
+    Ok(configs)
 }
 
 /// 備份中放 Skill 的資料夾。Agent 的位置可能在備份之後改過，所以也從內容尋找。

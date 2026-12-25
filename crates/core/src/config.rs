@@ -1,4 +1,4 @@
-//! 四種工具的 MCP 設定檔：產生項目，以及只動指定項目的讀寫。
+//! 各工具的 MCP 設定檔：產生項目，以及只動指定項目的讀寫。
 
 use indexmap::IndexMap;
 use serde::Serialize;
@@ -6,19 +6,42 @@ use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table};
 
-use crate::model::{KeyValue, McpInput, Tool, Transport};
+use crate::model::{KeyValue, McpFile, McpInput, Tool, Transport};
 use crate::{Result, files, invalid};
 
 const MCP_DIR: &str = "{{MCP_DIR}}";
 
-pub fn config_path(tool: Tool, global: bool) -> &'static str {
-    match tool {
-        Tool::Claude if global => ".claude.json",
-        Tool::Antigravity if global => ".gemini/config/mcp_config.json",
-        Tool::Claude => ".mcp.json",
-        Tool::Codex => ".codex/config.toml",
-        Tool::Antigravity => ".agents/mcp_config.json",
-        Tool::Vibe => ".vibe/config.toml",
+/// Claude Code 存放自己狀態的檔案，執行中也會改寫。
+pub const CLAUDE_STATE: &str = ".claude.json";
+/// Claude Code 的專案設定檔；Copilot 與 OMP 也會讀。
+pub const PROJECT_MCP: &str = ".mcp.json";
+
+/// 內建 Agent 的設定檔。
+pub fn builtin_file(agent: Tool, global: bool) -> McpFile {
+    let (format, path) = match (agent, global) {
+        (Tool::Claude, true) => (agent, CLAUDE_STATE),
+        // 同一個資料夾有 `.mcp.json` 時，Copilot 會整個忽略 `.github/mcp.json`，只能共用。
+        (Tool::Claude | Tool::Copilot, false) => (Tool::Claude, PROJECT_MCP),
+        (Tool::Codex, _) => (agent, ".codex/config.toml"),
+        (Tool::Antigravity, true) => (agent, ".gemini/config/mcp_config.json"),
+        (Tool::Antigravity, false) => (agent, ".agents/mcp_config.json"),
+        (Tool::Vibe, _) => (agent, ".vibe/config.toml"),
+        (Tool::Copilot, true) => (agent, ".copilot/mcp-config.json"),
+        (Tool::Gemini, _) => (agent, ".gemini/settings.json"),
+        (Tool::Omp, true) => (agent, ".omp/agent/mcp.json"),
+        (Tool::Omp, false) => (agent, ".omp/mcp.json"),
+    };
+    McpFile {
+        format,
+        path: path.to_owned(),
+    }
+}
+
+/// 工具必填、但 SkillScope 不管理的欄位；使用者自己設定的值優先。
+pub fn default_fields(format: Tool) -> Map<String, Value> {
+    match format {
+        Tool::Copilot => Map::from_iter([("tools".to_owned(), json!(["*"]))]),
+        _ => Map::new(),
     }
 }
 
@@ -72,7 +95,10 @@ pub fn render(tool: Tool, mcp: &McpInput, asset_dir: Option<&str>) -> Result<Val
         };
         put("transport", transport.into());
     }
-    if tool == Tool::Claude {
+    // Gemini CLI 的 `type` 只用來區分遠端的兩種類型。
+    if matches!(tool, Tool::Claude | Tool::Copilot | Tool::Omp)
+        || (tool == Tool::Gemini && mcp.transport != Transport::Stdio)
+    {
         put("type", mcp.transport.as_str().into());
     }
 
@@ -102,7 +128,7 @@ pub fn render(tool: Tool, mcp: &McpInput, asset_dir: Option<&str>) -> Result<Val
 
     let headers = pairs(&mcp.headers)?;
     match tool {
-        Tool::Claude => {
+        Tool::Claude | Tool::Copilot | Tool::Gemini | Tool::Omp => {
             put("url", mcp.url.clone().into());
             put("headers", headers);
         }
@@ -176,6 +202,14 @@ impl JsonFile {
             Some(Ok(Value::Object(servers))) => servers,
             Some(_) => return invalid("MCP 區段的格式不正確"),
         };
+        // Copilot 也接受最外層直接列出 MCP；加入 `mcpServers` 後，原有的項目就會失效。
+        let bare = |raw: &RawValue| {
+            serde_json::from_str::<Value>(raw.get())
+                .is_ok_and(|value| value.get("command").or(value.get("url")).is_some())
+        };
+        if !members.is_empty() && members.values().all(|raw| bare(raw)) {
+            return invalid("設定檔沒有 mcpServers 這一層，請先手動加上再處理");
+        }
         let indent = text
             .split_once('\n')
             .map(|(_, rest)| &rest[..rest.len() - rest.trim_start_matches([' ', '\t']).len()])
@@ -243,7 +277,9 @@ impl ConfigFile {
             Err(error) => invalid(format!("無法解析 TOML：{}", error.message())),
         };
         let file = match tool {
-            Tool::Claude | Tool::Antigravity => Self::Json(JsonFile::parse(text)?),
+            Tool::Claude | Tool::Antigravity | Tool::Copilot | Tool::Gemini | Tool::Omp => {
+                Self::Json(JsonFile::parse(text)?)
+            }
             Tool::Codex => Self::TomlTables(toml()?),
             Tool::Vibe => {
                 let mut doc = toml()?;

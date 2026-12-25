@@ -123,7 +123,7 @@ function App() {
               <h2>全域</h2>
               {link("global", <Icon name="globe" />, "所有 Agent", pending(global.id) || number(used(global)))}
               {agents
-                .filter((agent) => agent.visible && agent.global_dir)
+                .filter((agent) => agent.visible && (agent.global_dir || agent.global_mcp))
                 .map((agent) => link(`agent:${agent.key}`, <AgentMark id={agent.key} name={agent.name} />, agent.name, number(used(global, agent.key))))}
             </>
           )}

@@ -53,7 +53,7 @@ commands! {
     set_skills(project_id: i64, change: SkillChange) -> SkillChangeReport =
         |app| app.set_skills(project_id, &change);
     set_mcp(project_id: i64, choice: McpChoice, enabled: bool) -> () =
-        |app| app.set_mcp(project_id, choice, enabled);
+        |app| app.set_mcp(project_id, &choice, enabled);
 
     scan_unmanaged(project_id: i64) -> Vec<GlobalItem> = |app| app.scan_unmanaged(project_id);
     collect(project_id: i64, keys: Vec<String>) -> Vec<ImportOutcome> =

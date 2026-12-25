@@ -28,12 +28,15 @@ macro_rules! text_enum {
     };
 }
 
-// 能管理 MCP 的 Agent；字串值與 Agent 的 key 相同。
+// MCP 設定檔的格式，以使用它的內建 Agent 命名；字串值與該 Agent 的 key 相同。
 text_enum!(Tool {
     Claude = "claude",
     Codex = "codex",
     Antigravity = "antigravity",
     Vibe = "vibe",
+    Copilot = "copilot",
+    Gemini = "gemini",
+    Omp = "omp",
 });
 
 text_enum!(Transport {
@@ -49,11 +52,46 @@ impl Tool {
             Self::Codex => "Codex",
             Self::Antigravity => "Antigravity",
             Self::Vibe => "Vibe",
+            Self::Copilot => "GitHub Copilot",
+            Self::Gemini => "Gemini CLI",
+            Self::Omp => "OMP",
         }
     }
 
     pub fn supports(self, transport: Transport) -> bool {
-        transport != Transport::Sse || self == Self::Claude
+        transport != Transport::Sse || !matches!(self, Self::Codex | Self::Antigravity | Self::Vibe)
+    }
+
+    pub(crate) fn is_toml(self) -> bool {
+        matches!(self, Self::Codex | Self::Vibe)
+    }
+}
+
+/// 存放 MCP 的設定檔。多個 Agent 可以共用同一個，此時內容只寫一份。
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct McpFile {
+    pub format: Tool,
+    /// 相對於專案或使用者資料夾。
+    pub path: String,
+}
+
+impl std::fmt::Display for McpFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.format.as_str(), self.path)
+    }
+}
+
+impl std::str::FromStr for McpFile {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Self> {
+        match text.split_once(':') {
+            Some((format, path)) if !path.is_empty() => Ok(Self {
+                format: format.parse()?,
+                path: path.to_owned(),
+            }),
+            _ => invalid(format!("未知的 MCP 設定檔：{text}")),
+        }
     }
 }
 
@@ -129,7 +167,7 @@ impl McpInput {
     }
 }
 
-/// 四種工具都能接受的 MCP 名稱：英數字、`-`、`_`，頭尾為英數字。
+/// 各工具都能接受的 MCP 名稱：英數字、`-`、`_`，頭尾為英數字。
 fn check_mcp_name(name: &str) -> Result<()> {
     let edge = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
     let valid = name.len() <= 64
@@ -216,8 +254,8 @@ pub struct SkillChoice {
     pub agent: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpChoice {
     pub mcp_id: i64,
-    pub tool: Tool,
+    pub agent: String,
 }

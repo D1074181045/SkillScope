@@ -2,8 +2,8 @@
 
 集中保管 Skill 與 MCP，再決定全域與各專案的哪些 Agent 要使用。可在 Windows 與 macOS 執行。
 
-- Skill：Claude Code、Codex、Antigravity、Mistral Vibe、GitHub Copilot、Gemini CLI、OMP，也可新增其他 Agent。
-- MCP：Claude Code、Codex、Antigravity、Mistral Vibe。
+- Claude Code、Codex、Antigravity、Mistral Vibe、GitHub Copilot CLI、Gemini CLI、OMP，也可新增其他 Agent。
+- Skill 與 MCP 都能依 Agent 分別開關；少數 Agent 會共用設定檔，畫面上以虛線標示。
 
 設計細節見 [docs/SPEC.md](docs/SPEC.md)。
 
@@ -13,7 +13,7 @@
    - 程式會偵測本機已有的全域 Skill 與 MCP 並提示匯入；也可以隨時在全域或專案頁按「匯入現有項目」。
 2. 在側邊欄選擇全域的 Agent，或加入專案資料夾，再按「加入 Skill」。
 3. 點 Skill 卡片上的 Agent 圖示可以隨時開關，會立即寫入；遇到不是 SkillScope 寫入的內容才會詢問。
-4. MCP 會改到工具的設定檔，勾選後要按「預覽並套用」才寫入。
+4. MCP 會改到 Agent 的設定檔，點選圖示後要按「預覽並套用」才寫入。
 
 要一次處理多個 Skill 時，按「選取」勾選，再用下方的操作列加入、移除或刪除。
 

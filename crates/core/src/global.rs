@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::agent::{self, SHARED};
+use crate::agent::{self, Agent, SHARED};
 use crate::apply::{self, Key, Slot};
 use crate::config::{self, ConfigFile};
 use crate::files::{self, SKILL_LIMITS};
@@ -49,7 +49,7 @@ pub struct GlobalItem {
 struct Found {
     item: GlobalItem,
     key: Option<Key>,
-    /// 接手後要開啟的 Agent。
+    /// 接手後要開啟的 Agent；共用同一個位置的都會開啟。
     agents: Vec<String>,
     /// 設定，以及 SkillScope 不管理的其他欄位。
     mcp: Option<(McpInput, Map<String, Value>)>,
@@ -146,15 +146,15 @@ impl App {
             Some(id) if item.status == ItemStatus::Same => id,
             existing => store::write_mcp(conn, existing, input)?,
         };
-        if let Some((Slot::Mcp(tool), _)) = &key {
-            let extra = match extra.is_empty() {
-                true => None,
-                false => Some(serde_json::to_string(&extra)?),
-            };
+        let extra = match extra.is_empty() {
+            true => None,
+            false => Some(serde_json::to_string(&extra)?),
+        };
+        for agent in agents {
             conn.execute(
-                "INSERT OR REPLACE INTO project_mcps (project_id, mcp_id, tool, extra)
+                "INSERT OR REPLACE INTO project_mcps (project_id, mcp_id, agent, extra)
                  VALUES (?1, ?2, ?3, ?4)",
-                params![project.id, id, tool.as_str(), extra],
+                params![project.id, id, agent, extra],
             )?;
         }
         self.take_over(conn, project, key, &item, status)
@@ -191,10 +191,14 @@ impl App {
         for (dir, owners) in dirs {
             self.find_skills(conn, project, dir, &owners, &records, &mut found)?;
         }
-        for &tool in Tool::ALL {
-            if agents.iter().any(|agent| agent.key == tool.as_str()) {
-                self.find_mcps(conn, project, tool, &mut found)?;
+        let mut configs: BTreeMap<&McpFile, Vec<&Agent>> = BTreeMap::new();
+        for agent in &agents {
+            if let Some(file) = agent.mcp_file(project.global) {
+                configs.entry(file).or_default().push(agent);
             }
+        }
+        for (file, owners) in configs {
+            self.find_mcps(conn, project, file, &owners, &mut found)?;
         }
         found.retain(|found| {
             found
@@ -290,16 +294,19 @@ impl App {
         &self,
         conn: &Connection,
         project: &Project,
-        tool: Tool,
+        source: &McpFile,
+        owners: &[&Agent],
         found: &mut Vec<Found>,
     ) -> Result<()> {
-        let location = config::config_path(tool, project.global);
+        let tool = source.format;
+        let location = source.path.as_str();
         let parsed = files::read_optional(&Path::new(&project.path).join(location))
             .and_then(|text| ConfigFile::parse(tool, text.as_deref().unwrap_or("")));
         let file = match parsed {
             Ok(file) => file,
             Err(error) => {
-                let name = tool.label().to_owned();
+                let names: Vec<_> = owners.iter().map(|agent| agent.name.as_str()).collect();
+                let name = names.join("、");
                 found.push(unusable(
                     "mcp",
                     name,
@@ -359,7 +366,7 @@ impl App {
             };
             found.push(Found {
                 item: GlobalItem {
-                    key: format!("mcp:{}:{name}:{hash}", tool.as_str()),
+                    key: format!("mcp:{source}:{name}:{hash}"),
                     kind: "mcp",
                     name: input.name.clone(),
                     description,
@@ -372,8 +379,8 @@ impl App {
                         format!("會原樣保留的其他欄位：{}", names.join("、"))
                     }),
                 },
-                key: Some((Slot::Mcp(tool), input.name.clone())),
-                agents: Vec::new(),
+                key: Some((Slot::Mcp(source.clone()), input.name.clone())),
+                agents: owners.iter().map(|agent| agent.key.clone()).collect(),
                 mcp: Some((input, extra)),
             });
         }
@@ -435,7 +442,14 @@ fn read_entry(tool: Tool, name: &str, entry: &Value) -> Result<(McpInput, Map<St
     {
         return invalid("使用了 SkillScope 不支援的驗證方式");
     }
-    Ok((input, extra_fields(map, &rendered)))
+    let mut extra = extra_fields(map, &rendered);
+    // 與預設相同的不必另外保留。
+    for (key, value) in config::default_fields(tool) {
+        if extra.get(&key) == Some(&value) {
+            extra.shift_remove(&key);
+        }
+    }
+    Ok((input, extra))
 }
 
 /// 由 SkillScope 管理的欄位，含各工具的別名。

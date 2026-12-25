@@ -1,8 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export type Tool = "claude" | "codex" | "antigravity" | "vibe";
+export type McpFormat = "claude" | "codex" | "antigravity" | "vibe" | "copilot" | "gemini" | "omp";
 export type ItemStatus = "new" | "same" | "differs" | "invalid";
 export type Transport = "stdio" | "http" | "sse";
+
+/** 存放 MCP 的設定檔；多個 Agent 可以共用同一個。 */
+export interface McpFile {
+  format: McpFormat;
+  path: string;
+}
 
 export interface Agent {
   key: string;
@@ -13,7 +19,12 @@ export interface Agent {
   overridden: boolean;
   detected: boolean;
   visible: boolean;
-  mcp: boolean;
+  /** 沒有就不能在那裡管理 MCP。 */
+  global_mcp: McpFile | null;
+  project_mcp: McpFile | null;
+  /** 會從專案的哪些設定檔讀 MCP，含自己的。 */
+  project_mcp_reads: string[];
+  sse: boolean;
   /** 會讀的所有資料夾，含自己的。 */
   global_reads: string[];
   project_reads: string[];
@@ -23,6 +34,10 @@ export interface AgentInput {
   name: string;
   global_dir: string;
   project_dir: string;
+  /** 只有自訂的 Agent 能改。 */
+  mcp_format: McpFormat | null;
+  global_mcp: string;
+  project_mcp: string;
 }
 
 export const agentName = (agents: Agent[], key: string) => agents.find((agent) => agent.key === key)?.name ?? key;
@@ -31,10 +46,16 @@ export const agentDir = (agent: Agent, global: boolean) => (global ? agent.globa
 
 export const agentReads = (agent: Agent, global: boolean) => (global ? agent.global_reads : agent.project_reads);
 
-/** 說明項目在哪裡：MCP 是工具名稱，Skill 是使用該資料夾的 Agent。 */
-export function slotLabel(agents: Agent[], item: { kind: "skill" | "mcp"; slot: string }, global: boolean) {
-  if (item.kind === "mcp") return `MCP · ${agentName(agents, item.slot)}`;
-  const names = agents.filter((agent) => agent.visible && agentDir(agent, global) === item.slot).map((agent) => agent.name);
+export const mcpFile = (agent: Agent, global: boolean) => (global ? agent.global_mcp : agent.project_mcp);
+
+/** 全域只讀自己的設定檔。 */
+export const mcpReads = (agent: Agent, global: boolean) => (global ? (agent.global_mcp ? [agent.global_mcp.path] : []) : agent.project_mcp_reads);
+
+/** 說明項目屬於使用該資料夾或設定檔的哪些 Agent。 */
+export function slotLabel(agents: Agent[], item: { kind: "skill" | "mcp"; slot: string; target: string }, global: boolean) {
+  const uses = (agent: Agent) => (item.kind === "mcp" ? mcpFile(agent, global)?.path === item.target : agentDir(agent, global) === item.slot);
+  const names = agents.filter((agent) => agent.visible && uses(agent)).map((agent) => agent.name);
+  if (item.kind === "mcp") return `MCP · ${names.join("、") || "其他位置"}`;
   return `Skill · ${item.slot === ".agents/skills" ? "共用資料夾" : names.join("、") || "其他位置"}`;
 }
 
@@ -118,7 +139,7 @@ export interface SkillChoice {
 
 export interface McpChoice {
   mcp_id: number;
-  tool: Tool;
+  agent: string;
 }
 
 export interface Project {

@@ -49,7 +49,7 @@ export function ApplyDialog(props: {
   const [choices, setChoices] = useState<Record<string, Choice>>({});
   const [allow, setAllow] = useState(false);
   const items = plan.items.filter((item) => item.action !== "unchanged");
-  const touchesClaude = props.global && items.some((item) => item.kind === "mcp" && item.slot === "claude");
+  const touchesClaude = props.global && items.some((item) => item.kind === "mcp" && item.target === ".claude.json");
   const needsConsent = plan.tracked_secrets.length > 0 || plan.git_unknown;
   return (
     <Modal

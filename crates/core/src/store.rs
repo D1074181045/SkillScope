@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Map, Value};
 
+use crate::agent;
 use crate::files::{self, ASSET_LIMITS, SKILL_LIMITS};
 use crate::global::ItemStatus;
 use crate::import::{self, ImportOutcome, ImportStatus};
@@ -44,7 +45,10 @@ CREATE TABLE agents (
     global_dir TEXT,
     project_dir TEXT,
     visible INTEGER,
-    custom INTEGER NOT NULL DEFAULT 0
+    custom INTEGER NOT NULL DEFAULT 0,
+    mcp_format TEXT,
+    global_mcp TEXT,
+    project_mcp TEXT
 );
 CREATE TABLE project_skills (
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -64,11 +68,11 @@ CREATE TABLE preset_skills (
 CREATE TABLE project_mcps (
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     mcp_id INTEGER NOT NULL REFERENCES mcps(id) ON DELETE CASCADE,
-    tool TEXT NOT NULL,
+    agent TEXT NOT NULL,
     extra TEXT,
-    PRIMARY KEY (project_id, mcp_id, tool)
+    PRIMARY KEY (project_id, mcp_id, agent)
 );
--- 已寫入專案的項目。kind 為 skill 或 mcp；slot 為 Skill 所在的資料夾或 MCP 的工具。
+-- 已寫入專案的項目。kind 為 skill 或 mcp；slot 為 Skill 所在的資料夾，或 MCP 的 <格式>:<設定檔>。
 -- 以連結放入的 Skill，hash 為 link:<skill id>。
 CREATE TABLE deployments (
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -84,7 +88,7 @@ CREATE TABLE settings (
     key TEXT PRIMARY KEY,
     value INTEGER NOT NULL
 );
-PRAGMA user_version = 4;
+PRAGMA user_version = 5;
 ";
 
 const UPGRADE_1: &str = "
@@ -153,6 +157,22 @@ END WHERE kind = 'skill';
 PRAGMA user_version = 4;
 ";
 
+/// MCP 也改為依 Agent 開關；部署紀錄加上設定檔的位置，位置改變後才清得掉舊檔中的項目。
+const UPGRADE_4: &str = "
+ALTER TABLE agents ADD COLUMN mcp_format TEXT;
+ALTER TABLE agents ADD COLUMN global_mcp TEXT;
+ALTER TABLE agents ADD COLUMN project_mcp TEXT;
+ALTER TABLE project_mcps RENAME COLUMN tool TO agent;
+UPDATE deployments SET slot = slot || CASE
+    WHEN slot = 'codex' THEN ':.codex/config.toml'
+    WHEN slot = 'vibe' THEN ':.vibe/config.toml'
+    WHEN project_id IN (SELECT id FROM projects WHERE is_global = 1) THEN
+        CASE slot WHEN 'claude' THEN ':.claude.json' ELSE ':.gemini/config/mcp_config.json' END
+    ELSE CASE slot WHEN 'claude' THEN ':.mcp.json' ELSE ':.agents/mcp_config.json' END
+END WHERE kind = 'mcp';
+PRAGMA user_version = 5;
+";
+
 const LINK_SKILLS: &str = "link_skills";
 /// 庫中指向目前版本的連結；專案連到這裡，更新時才不必逐一重建。
 const CURRENT: &str = "current";
@@ -218,10 +238,12 @@ impl App {
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
         match conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? {
             0 => conn.execute_batch(&format!("BEGIN;{SCHEMA}COMMIT;"))?,
-            1 => conn.execute_batch(&format!("BEGIN;{UPGRADE_1}{UPGRADE_2}{UPGRADE_3}COMMIT;"))?,
-            2 => conn.execute_batch(&format!("BEGIN;{UPGRADE_2}{UPGRADE_3}COMMIT;"))?,
-            3 => conn.execute_batch(&format!("BEGIN;{UPGRADE_3}COMMIT;"))?,
-            4 => {}
+            old @ 1..5 => {
+                let steps = [UPGRADE_1, UPGRADE_2, UPGRADE_3, UPGRADE_4];
+                let steps = steps[old as usize - 1..].concat();
+                conn.execute_batch(&format!("BEGIN;{steps}COMMIT;"))?;
+            }
+            5 => {}
             _ => return invalid("資料庫由較新版本的 SkillScope 建立，請更新程式"),
         }
         let app = Self {
@@ -879,23 +901,26 @@ impl App {
         Ok(())
     }
 
-    pub fn set_mcp(&self, project_id: i64, choice: McpChoice, enabled: bool) -> Result<()> {
+    pub fn set_mcp(&self, project_id: i64, choice: &McpChoice, enabled: bool) -> Result<()> {
         let conn = self.conn();
         if enabled {
             let (input, _) = find_mcp(&conn, choice.mcp_id)?;
-            if !choice.tool.supports(input.transport) {
-                return invalid(format!("{} 不支援 SSE", choice.tool.label()));
+            let agents = agent::read_agents(&conn, self.home())?;
+            let agent = agent::find_agent(&agents, &choice.agent)?;
+            let global = find_project(&conn, project_id)?.global;
+            let Some(file) = agent.mcp_file(global) else {
+                return invalid(format!("{} 沒有設定這裡要用的 MCP 設定檔", agent.name));
+            };
+            if !file.format.supports(input.transport) {
+                return invalid(format!("{} 不支援 SSE", agent.name));
             }
         }
         let sql = if enabled {
-            "INSERT OR IGNORE INTO project_mcps (project_id, mcp_id, tool) VALUES (?1, ?2, ?3)"
+            "INSERT OR IGNORE INTO project_mcps (project_id, mcp_id, agent) VALUES (?1, ?2, ?3)"
         } else {
-            "DELETE FROM project_mcps WHERE project_id = ?1 AND mcp_id = ?2 AND tool = ?3"
+            "DELETE FROM project_mcps WHERE project_id = ?1 AND mcp_id = ?2 AND agent = ?3"
         };
-        conn.execute(
-            sql,
-            params![project_id, choice.mcp_id, choice.tool.as_str()],
-        )?;
+        conn.execute(sql, params![project_id, choice.mcp_id, choice.agent])?;
         Ok(())
     }
 }
@@ -924,10 +949,15 @@ pub(crate) fn write_mcp(conn: &Connection, id: Option<i64>, input: McpInput) -> 
                 return invalid("找不到 MCP");
             }
             if input.transport == Transport::Sse {
-                conn.execute(
-                    "DELETE FROM project_mcps WHERE mcp_id = ?1 AND tool <> 'claude'",
-                    [id],
-                )?;
+                for agent in agent::read_agents(conn, None)?
+                    .iter()
+                    .filter(|item| !item.sse)
+                {
+                    conn.execute(
+                        "DELETE FROM project_mcps WHERE mcp_id = ?1 AND agent = ?2",
+                        params![id, agent.key],
+                    )?;
+                }
             }
             Ok(id)
         }
@@ -1022,15 +1052,10 @@ fn load_choices(conn: &Connection, mut project: Project) -> Result<Project> {
         .into_iter()
         .map(|(skill_id, agent)| SkillChoice { skill_id, agent })
         .collect();
-    let mcps = pairs("SELECT mcp_id, tool FROM project_mcps WHERE project_id = ?1")?
+    let mcps = pairs("SELECT mcp_id, agent FROM project_mcps WHERE project_id = ?1")?
         .into_iter()
-        .map(|(mcp_id, tool)| {
-            Ok(McpChoice {
-                mcp_id,
-                tool: tool.parse()?,
-            })
-        })
-        .collect::<Result<_>>()?;
+        .map(|(mcp_id, agent)| McpChoice { mcp_id, agent })
+        .collect();
     project.skills = skills;
     project.mcps = mcps;
     Ok(project)
@@ -1062,11 +1087,11 @@ pub(crate) fn find_project(conn: &Connection, id: i64) -> Result<Project> {
 pub(crate) fn find_extra(
     conn: &Connection,
     project_id: i64,
-    choice: McpChoice,
+    choice: &McpChoice,
 ) -> Result<Map<String, Value>> {
     let extra: Option<String> = conn.query_row(
-        "SELECT extra FROM project_mcps WHERE project_id = ?1 AND mcp_id = ?2 AND tool = ?3",
-        params![project_id, choice.mcp_id, choice.tool.as_str()],
+        "SELECT extra FROM project_mcps WHERE project_id = ?1 AND mcp_id = ?2 AND agent = ?3",
+        params![project_id, choice.mcp_id, choice.agent],
         |row| row.get(0),
     )?;
     Ok(match extra {
@@ -1129,6 +1154,7 @@ mod tests {
 
     /// 把目前的表格改回第 3 版的樣子。
     const TO_THIRD: &str = "
+        ALTER TABLE project_mcps RENAME COLUMN agent TO tool;
         DROP TABLE agents; DROP TABLE preset_skills; DROP TABLE presets;
         DROP TABLE project_skills;
         CREATE TABLE project_skills (
@@ -1187,7 +1213,10 @@ mod tests {
                     ({some}, 'skill', 'agents', 'a', '{hash}', 0),
                     ({global}, 'skill', 'agents', 'a', '{hash}', 0),
                     ({global}, 'skill', 'antigravity', 'a', '{hash}', 0),
-                    ({some}, 'mcp', 'codex', 'm', 'x', 0);"
+                    ({some}, 'mcp', 'codex', 'm', 'x', 0),
+                    ({some}, 'mcp', 'claude', 'm', 'x', 0),
+                    ({global}, 'mcp', 'claude', 'm', 'x', 0),
+                    ({global}, 'mcp', 'antigravity', 'm', 'x', 0);"
             ))
             .unwrap();
         for path in [
@@ -1217,6 +1246,26 @@ mod tests {
         assert_eq!(agents(some), ["codex"]);
         assert_eq!(agents(global), ["antigravity", "codex", "vibe"]);
         assert_eq!(app.project(some).unwrap().mcps.len(), 1);
+        // 解析不出來會回傳錯誤，所以也確認了每一筆的格式。
+        let files = |id| {
+            let records = crate::apply::read_records(&app.conn(), id).unwrap();
+            let slots = records.into_keys().filter_map(|(slot, _)| match slot {
+                crate::apply::Slot::Mcp(file) => Some(file.to_string()),
+                _ => None,
+            });
+            slots.collect::<Vec<_>>()
+        };
+        assert_eq!(
+            files(some),
+            ["claude:.mcp.json", "codex:.codex/config.toml"]
+        );
+        assert_eq!(
+            files(global),
+            [
+                "claude:.claude.json",
+                "antigravity:.gemini/config/mcp_config.json"
+            ]
+        );
 
         // 有 Antigravity 的專案不必搬動任何檔案；其他的列為待套用，不會自動搬。
         let actions = |id| {

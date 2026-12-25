@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::agent::{self, Agent, SHARED};
-use crate::config::{self, ConfigFile};
+use crate::config::{self, CLAUDE_STATE, ConfigFile, PROJECT_MCP};
 use crate::files;
 use crate::model::*;
 use crate::store::{self, App, LINK};
@@ -123,21 +123,21 @@ pub struct SkillChangeReport {
 pub(crate) enum Slot {
     /// Skill 所在的資料夾，相對於專案或使用者資料夾。
     Skill(String),
-    Mcp(Tool),
+    Mcp(McpFile),
 }
 
 impl Slot {
-    fn parts(&self) -> (&'static str, &str) {
+    fn parts(&self) -> (&'static str, String) {
         match self {
-            Self::Skill(dir) => ("skill", dir),
-            Self::Mcp(tool) => ("mcp", tool.as_str()),
+            Self::Skill(dir) => ("skill", dir.clone()),
+            Self::Mcp(file) => ("mcp", file.to_string()),
         }
     }
 
-    fn target(&self, name: &str, global: bool) -> String {
+    fn target(&self, name: &str) -> String {
         match self {
             Self::Skill(dir) => format!("{dir}/{name}"),
-            Self::Mcp(tool) => config::config_path(*tool, global).to_owned(),
+            Self::Mcp(file) => file.path.clone(),
         }
     }
 }
@@ -188,7 +188,7 @@ enum Scope {
 }
 
 /// 單一設定檔的現況；無法解析時整個檔案都不處理。
-type Configs = BTreeMap<Tool, std::result::Result<ConfigFile, String>>;
+type Configs = BTreeMap<McpFile, std::result::Result<ConfigFile, String>>;
 
 struct Step {
     key: Key,
@@ -331,24 +331,45 @@ impl App {
         if scope == Scope::Skills {
             return Ok((desired, broken));
         }
+        // 共用同一個設定檔的 Agent 只寫一份，各自保留的欄位合併在一起。
+        let mut chosen: BTreeMap<(McpFile, i64), Map<String, Value>> = BTreeMap::new();
         for choice in &project.mcps {
-            let (input, asset) = store::find_mcp(conn, choice.mcp_id)?;
-            let dir = asset
-                .as_ref()
-                .map(|hash| self.asset_dir(choice.mcp_id, hash));
+            let agent = agents.iter().find(|agent| agent.key == choice.agent);
+            let Some(file) = agent.and_then(|agent| agent.mcp_file(project.global)) else {
+                continue;
+            };
+            let extra = chosen.entry((file.clone(), choice.mcp_id)).or_default();
+            for (key, value) in store::find_extra(conn, project.id, choice)? {
+                extra.entry(key).or_insert(value);
+            }
+        }
+        for ((file, id), mut extra) in chosen {
+            let (input, asset) = store::find_mcp(conn, id)?;
+            let dir = asset.as_ref().map(|hash| self.asset_dir(id, hash));
             let dir = dir.as_ref().and_then(|dir| dir.to_str());
-            let key = (Slot::Mcp(choice.tool), input.name.clone());
-            match config::render(choice.tool, &input, dir) {
+            let format = file.format;
+            let target = format!("{}（{}）", input.name, file.path);
+            let key = (Slot::Mcp(file), input.name.clone());
+            match config::render(format, &input, dir) {
                 Ok(mut entry) => {
                     if let Some(entry) = entry.as_object_mut() {
-                        for (key, value) in store::find_extra(conn, project.id, *choice)? {
+                        for (key, value) in config::default_fields(format) {
+                            extra.entry(key).or_insert(value);
+                        }
+                        for (key, value) in extra {
                             entry.entry(key).or_insert(value);
                         }
                     }
-                    let note = (choice.tool == Tool::Claude && !input.cwd.is_empty())
-                        .then(|| "Claude Code 沒有工作目錄（cwd）設定，已略過該欄位".to_owned());
+                    let note = if format == Tool::Claude && !input.cwd.is_empty() {
+                        Some("這個設定檔不支援工作目錄（cwd），已略過該欄位")
+                    } else if format == Tool::Gemini && input.name.contains('_') {
+                        Some("名稱含有底線，Gemini CLI 的工具權限規則可能無法正確比對")
+                    } else {
+                        None
+                    };
+                    let note = note.map(str::to_owned);
                     let source = Source::Mcp {
-                        asset: asset.map(|hash| Self::asset_key(choice.mcp_id, &hash)),
+                        asset: asset.map(|hash| Self::asset_key(id, &hash)),
                         secret: input.has_secret(),
                         entry,
                     };
@@ -360,7 +381,7 @@ impl App {
                 }
                 Err(error) => {
                     errors.push(FileError {
-                        target: format!("{}（{}）", input.name, choice.tool.label()),
+                        target,
                         message: error.to_string(),
                     });
                     broken.insert(key);
@@ -387,20 +408,17 @@ impl App {
 
         let mut configs = Configs::new();
         for (slot, _) in &keys {
-            if let Slot::Mcp(tool) = slot
-                && !configs.contains_key(tool)
+            if let Slot::Mcp(file) = slot
+                && !configs.contains_key(file)
             {
-                let target = config::config_path(*tool, project.global);
-                let parsed = files::read_optional(&root.join(target))
-                    .and_then(|text| ConfigFile::parse(*tool, text.as_deref().unwrap_or("")))
-                    .map_err(|error| error.to_string());
+                let parsed = read_config(root, file).map_err(|error| error.to_string());
                 if let Err(message) = &parsed {
                     plan.errors.push(FileError {
-                        target: target.to_owned(),
+                        target: file.path.clone(),
                         message: message.clone(),
                     });
                 }
-                configs.insert(*tool, parsed);
+                configs.insert(file.clone(), parsed);
             }
         }
 
@@ -415,6 +433,8 @@ impl App {
             .filter(|key| !desired.contains_key(key) && !broken.contains(key))
             .cloned()
             .collect();
+        let hides_github = !files::exists(&root.join(PROJECT_MCP))
+            && files::exists(&root.join(".github/mcp.json"));
         let mut steps = Vec::new();
         let mut secret_files = BTreeSet::new();
         for key in keys {
@@ -422,10 +442,10 @@ impl App {
                 continue;
             }
             let (slot, name) = &key;
-            let target = slot.target(name, project.global);
+            let target = slot.target(name);
             let actual = match slot {
                 Slot::Skill(_) => self.hash_skill(&root.join(&target))?,
-                Slot::Mcp(tool) => match &configs[tool] {
+                Slot::Mcp(file) => match &configs[file] {
                     Ok(file) => file.get(name).as_ref().map(config::hash_value),
                     Err(_) => continue,
                 },
@@ -455,13 +475,16 @@ impl App {
             let item = PlanItem {
                 key: format!("{kind}:{slot_name}:{name}"),
                 kind,
-                slot: slot_name.to_owned(),
+                slot: slot_name,
                 name: name.clone(),
-                target,
+                target: target.clone(),
                 action,
                 conflict,
                 linked: actual.as_ref().is_some_and(|now| now.starts_with(LINK)),
                 note: match &wanted {
+                    Some(_) if hides_github && !project.global && target == PROJECT_MCP => Some(
+                        "專案有了 .mcp.json 之後，GitHub Copilot 就不再讀 .github/mcp.json".into(),
+                    ),
                     Some(wanted) => wanted
                         .note
                         .clone()
@@ -508,7 +531,7 @@ impl App {
             self.backup_dir().join(project.id.to_string()),
             store::read_backups_kept(conn)? as usize,
         );
-        let mut config_steps: BTreeMap<Tool, Vec<Step>> = BTreeMap::new();
+        let mut config_steps: BTreeMap<McpFile, Vec<Step>> = BTreeMap::new();
 
         for step in steps {
             let resolution = options.resolutions.get(&step.item.key).copied();
@@ -536,7 +559,7 @@ impl App {
                 _ => {}
             }
             match &step.key.0 {
-                Slot::Mcp(tool) => config_steps.entry(*tool).or_default().push(step),
+                Slot::Mcp(file) => config_steps.entry(file.clone()).or_default().push(step),
                 Slot::Skill(_) => {
                     let target = root.join(&step.item.target);
                     match self.deploy_skill(&target, &step, &mut backup) {
@@ -556,9 +579,8 @@ impl App {
             }
         }
 
-        for (tool, steps) in config_steps {
-            let target = config::config_path(tool, project.global);
-            match save_config(project, tool, &steps, &mut backup) {
+        for (file, steps) in config_steps {
+            match save_config(project, &file, &steps, &mut backup) {
                 Ok(()) => {
                     for step in &steps {
                         finish(conn, project.id, step, None)?;
@@ -566,7 +588,7 @@ impl App {
                     report.changed += steps.len();
                 }
                 Err(error) => report.errors.push(FileError {
-                    target: target.to_owned(),
+                    target: file.path,
                     message: error.to_string(),
                 }),
             }
@@ -681,17 +703,27 @@ fn check_tracked(root: &Path, mut paths: Vec<String>) -> (Vec<String>, bool) {
     }
 }
 
+fn read_config(root: &Path, file: &McpFile) -> Result<ConfigFile> {
+    let text = files::read_optional(&root.join(&file.path))?;
+    ConfigFile::parse(file.format, text.as_deref().unwrap_or(""))
+}
+
 /// 重新讀取設定檔後只改指定的項目。全域設定檔可能同時被工具改寫，因此寫入前後都要核對。
-fn save_config(project: &Project, tool: Tool, steps: &[Step], backup: &mut Backup) -> Result<()> {
+fn save_config(
+    project: &Project,
+    McpFile { format, path }: &McpFile,
+    steps: &[Step],
+    backup: &mut Backup,
+) -> Result<()> {
     let root = Path::new(&project.path);
-    let target = config::config_path(tool, project.global);
+    let (format, target) = (*format, path.as_str());
     let path = root.join(target);
     let read =
         |file: &ConfigFile, step: &Step| file.get(&step.key.1).as_ref().map(config::hash_value);
     let mut saved = false;
     for _ in 0..WRITE_ATTEMPTS {
         let text = files::read_optional(&path)?;
-        let mut file = ConfigFile::parse(tool, text.as_deref().unwrap_or(""))?;
+        let mut file = ConfigFile::parse(format, text.as_deref().unwrap_or(""))?;
         if steps.iter().any(|step| read(&file, step) != step.actual) {
             return invalid("設定檔剛被其他程式修改，這次沒有寫入，請重新預覽");
         }
@@ -705,9 +737,11 @@ fn save_config(project: &Project, tool: Tool, steps: &[Step], backup: &mut Backu
                 if !old.is_empty() {
                     let text = serde_json::to_string_pretty(&old)?;
                     backup.write(&format!("{target}.entries.json"), &text)?;
+                    backup.note_config(format, target)?;
                 }
             } else {
                 backup.keep(&path, target)?;
+                backup.note_config(format, target)?;
             }
             saved = true;
         }
@@ -735,10 +769,10 @@ fn save_config(project: &Project, tool: Tool, steps: &[Step], backup: &mut Backu
             continue;
         }
         // 執行中的 Claude Code 可能隨即以自己記憶中的內容蓋掉。
-        if project.global && tool == Tool::Claude {
+        if project.global && target == CLAUDE_STATE {
             std::thread::sleep(Duration::from_millis(500));
             let text = files::read_optional(&path)?;
-            let file = ConfigFile::parse(tool, text.as_deref().unwrap_or(""))?;
+            let file = ConfigFile::parse(format, text.as_deref().unwrap_or(""))?;
             let kept = |step: &Step| {
                 read(&file, step) == step.desired.as_ref().map(|item| item.hash.clone())
             };
@@ -809,7 +843,7 @@ fn update_exclude(conn: &Connection, project: &Project) -> Result<()> {
             } else {
                 ""
             };
-            paths.insert(slot.target(&name, false) + slash);
+            paths.insert(slot.target(&name) + slash);
         }
     }
     repo.write_exclude(root, project.id, &paths.into_iter().collect::<Vec<_>>())
@@ -891,6 +925,9 @@ fn delete_record(conn: &Connection, project_id: i64, key: &Key) -> Result<()> {
 
 // ---- 備份 ----
 
+/// 記錄備份中有哪些設定檔。自訂 Agent 的位置可能在備份之後改過，只看目前的設定會找不到。
+const BACKUP_CONFIGS: &str = ".skillscope-mcp.json";
+
 /// 每次套用一個資料夾，第一次需要時才建立。
 struct Backup {
     root: PathBuf,
@@ -898,6 +935,7 @@ struct Backup {
     current: Option<PathBuf>,
     /// 正在還原的備份；清理時不可刪掉。
     source: Option<PathBuf>,
+    configs: BTreeSet<String>,
 }
 
 impl Backup {
@@ -907,7 +945,15 @@ impl Backup {
             kept,
             current: None,
             source: None,
+            configs: BTreeSet::new(),
         }
+    }
+
+    fn note_config(&mut self, format: Tool, path: &str) -> Result<()> {
+        let path = path.to_owned();
+        self.configs.insert(McpFile { format, path }.to_string());
+        let text = serde_json::to_string(&self.configs)?;
+        self.write(BACKUP_CONFIGS, &text)
     }
 
     /// 備份檔的位置；資料夾在第一次需要時才建立。

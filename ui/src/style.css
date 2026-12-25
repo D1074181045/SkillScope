@@ -124,7 +124,6 @@ input[type="checkbox"]:disabled { opacity: 0.45; cursor: default; }
 .list > ul li.global:not(:last-child) { padding-bottom: 8px; margin-bottom: 4px; border-bottom: 1px solid var(--line); }
 .badge { flex: none; align-self: start; padding: 1px 7px; border-radius: 5px; background: var(--badge); color: var(--on-badge); font-size: 11px; font-weight: 600; }
 .detected { margin: 0 14px 12px; padding: 12px; display: grid; gap: 10px; border: 1px solid var(--select-line); border-radius: 8px; background: var(--select); }
-.global-mark { position: absolute; margin: 2px 0 0 6px; cursor: help; }
 .empty, .hint { color: var(--muted); padding: 10px 14px; }
 .hint { font-size: 12px; padding: 0; }
 
@@ -156,9 +155,11 @@ main > .detail { height: 100%; }
 .skill-card .top { display: flex; align-items: center; gap: 10px; }
 .skill-card .top > strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .skill-card .top > .check { flex: 1; min-width: 0; justify-content: space-between; }
+.skill-card .top > .tag { align-self: center; }
 .skill-card .agent-mark { margin: 0; }
 .skill-card > p { flex: 1; color: var(--muted); font-size: 13px; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
 .skill-card > .spread { min-height: 32px; }
+.skill-card > small { overflow-wrap: anywhere; }
 .skill-card dl { flex: 1; margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; align-items: baseline; font-size: 12px; color: var(--muted); align-content: start; }
 .skill-card dd { margin: 0; color: var(--text); }
 .agent-switches { display: inline-flex; flex-wrap: wrap; gap: 4px; }
@@ -246,12 +247,6 @@ th, td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: cen
 tbody tr:last-child > * { border-bottom: 0; }
 thead th { background: var(--head); font-weight: 700; padding-block: 11px; }
 .pairs thead th { padding-block: 8px; }
-.matrix th:first-child { width: 36%; padding-left: 16px; text-align: left; overflow-wrap: anywhere; }
-.matrix th:first-child > span { display: flex; align-items: center; gap: 12px; }
-.matrix thead th .icon { color: var(--accent); }
-.matrix thead th .info .icon { color: var(--muted); }
-.matrix .tile { width: 30px; height: 30px; }
-.matrix .tile .icon { width: 17px; height: 17px; }
 .apply-bar { position: sticky; bottom: 0; z-index: 1; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 24px; border-top: 1px solid var(--line); background: var(--panel); }
 .apply-bar > span { display: flex; align-items: center; gap: 10px; }
 .apply-bar .pending { font-weight: 600; }
@@ -310,7 +305,4 @@ dialog footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12p
   .files { grid-template-columns: 140px minmax(0, 1fr); }
   .heading:has(> .tile:is(.project, .global)) { flex-wrap: wrap; justify-content: end; }
   .heading:has(> .tile:is(.project, .global)) .label { flex: 1 1 calc(100% - 80px); }
-  .matrix th:first-child { width: 30%; padding-left: 10px; }
-  .matrix th:first-child > span { gap: 8px; }
-  .matrix thead th { font-size: 12px; padding-inline: 2px; }
 }

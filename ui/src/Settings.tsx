@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { type Agent, api } from "./api";
+import { type Agent, api, type McpFormat } from "./api";
 import { AgentMark, Icon } from "./icons";
 import { type Actions, Confirm, Modal } from "./ui";
 
@@ -62,10 +62,14 @@ export function Settings({ agents, run, busy }: { agents: Agent[] } & Actions) {
                 </label>
               </div>
               <dl>
-                <dt>全域</dt>
-                <dd className="path">{agent.global_dir ? `~/${agent.global_dir}` : "不使用"}</dd>
-                <dt>專案</dt>
+                <dt>全域 Skill</dt>
+                <dd className="path">{home(agent.global_dir)}</dd>
+                <dt>專案 Skill</dt>
                 <dd className="path">{agent.project_dir ?? "不使用"}</dd>
+                <dt>全域 MCP</dt>
+                <dd className="path">{home(agent.global_mcp?.path)}</dd>
+                <dt>專案 MCP</dt>
+                <dd className="path">{agent.project_mcp?.path ?? "不使用"}</dd>
               </dl>
               <div className="row spread">
                 <span className="row">
@@ -78,7 +82,7 @@ export function Settings({ agents, run, busy }: { agents: Agent[] } & Actions) {
                       <Icon name="trash" />
                     </button>
                   )}
-                  <button className="quiet square" aria-label={`編輯 ${agent.name}`} title="編輯資料夾" disabled={busy} onClick={() => setEditing(agent)}>
+                  <button className="quiet square" aria-label={`編輯 ${agent.name}`} title="編輯位置" disabled={busy} onClick={() => setEditing(agent)}>
                     <Icon name="pencil" />
                   </button>
                 </span>
@@ -131,21 +135,42 @@ export function Settings({ agents, run, busy }: { agents: Agent[] } & Actions) {
       {editing && <AgentDialog agent={editing === "new" ? undefined : editing} run={run} busy={busy} onClose={() => setEditing(undefined)} />}
       {deleting && (
         <Confirm title={`刪除「${deleting.name}」？`} action="刪除" busy={busy} onClose={() => setDeleting(undefined)} onConfirm={() => void run(() => api.deleteAgent(deleting.key)).then(() => setDeleting(undefined))}>
-          <p>只刪除這個 Agent 的設定，不會動到它的資料夾。仍有 Skill 加入時無法刪除。</p>
+          <p>只刪除這個 Agent 的設定，不會動到它的資料夾。仍有 Skill 或 MCP 使用時無法刪除。</p>
         </Confirm>
       )}
     </section>
   );
 }
 
+const home = (path?: string | null) => (path ? `~/${path}` : "不使用");
+
+/** 自訂 Agent 可以沿用的 MCP 格式；副檔名必須相同。 */
+const FORMATS: { id: McpFormat; label: string; file: string }[] = [
+  { id: "claude", label: "Claude Code", file: "mcp.json" },
+  { id: "codex", label: "Codex", file: "config.toml" },
+  { id: "antigravity", label: "Antigravity", file: "mcp.json" },
+  { id: "vibe", label: "Vibe", file: "config.toml" },
+  { id: "copilot", label: "GitHub Copilot", file: "mcp.json" },
+  { id: "gemini", label: "Gemini CLI", file: "settings.json" },
+  { id: "omp", label: "OMP", file: "mcp.json" },
+];
+
 function AgentDialog({ agent, run, busy, onClose }: { agent?: Agent; onClose: () => void } & Actions) {
   const builtin = agent && !agent.custom;
   const [name, setName] = useState(agent?.name ?? "");
   const [global, setGlobal] = useState(agent?.global_dir ? `~/${agent.global_dir}` : "");
   const [project, setProject] = useState(agent?.project_dir ?? "");
+  const [format, setFormat] = useState<McpFormat | "">((agent?.global_mcp ?? agent?.project_mcp)?.format ?? "");
+  const [globalMcp, setGlobalMcp] = useState(agent?.global_mcp ? `~/${agent.global_mcp.path}` : "");
+  const [projectMcp, setProjectMcp] = useState(agent?.project_mcp?.path ?? "");
+  const file = FORMATS.find((item) => item.id === format)?.file;
+  const mcp = format ? { mcp_format: format, global_mcp: globalMcp, project_mcp: projectMcp } : { mcp_format: null, global_mcp: "", project_mcp: "" };
+  const empty = [global, project, mcp.global_mcp, mcp.project_mcp].every((path) => !path.trim());
+  // 選了格式卻沒有填位置，等於沒有設定，不要默默存成「不管理」。
+  const incomplete = !!format && !globalMcp.trim() && !projectMcp.trim();
   const save = () =>
     void run(async () => {
-      await api.saveAgent(agent?.key ?? null, { name, global_dir: global, project_dir: project });
+      await api.saveAgent(agent?.key ?? null, { name, global_dir: global, project_dir: project, ...mcp });
       onClose();
       return "已儲存 Agent";
     });
@@ -156,7 +181,7 @@ function AgentDialog({ agent, run, busy, onClose }: { agent?: Agent; onClose: ()
       footer={
         <>
           <button onClick={onClose}>取消</button>
-          <button className="primary" disabled={busy || (!builtin && (!name.trim() || (!global.trim() && !project.trim())))} onClick={save}>
+          <button className="primary" disabled={busy || (!builtin && (!name.trim() || empty || incomplete))} onClick={save}>
             儲存
           </button>
         </>
@@ -177,9 +202,37 @@ function AgentDialog({ agent, run, busy, onClose }: { agent?: Agent; onClose: ()
         <input value={project} placeholder={builtin ? "留空使用預設值" : ".my-agent/skills"} onChange={(event) => setProject(event.target.value)} />
       </label>
       <p className="hint">
-        {builtin ? "清空後儲存，就會恢復預設值。" : "至少填一個；自訂的 Agent 只管理 Skill，不管理 MCP。"}
-        全域資料夾必須在使用者資料夾內。改了位置後，已加入的 Skill 會列為待套用，套用時才搬到新位置。
+        {builtin && "清空後儲存，就會恢復預設值。內建 Agent 的 MCP 設定檔位置固定，不能修改。"}
+        全域的位置必須在使用者資料夾內。改了位置後，已加入的項目會列為待套用，套用時才搬到新位置。
       </p>
+      {!builtin && (
+        <>
+          <label className="field">
+            MCP 設定檔的格式
+            <select value={format} onChange={(event) => setFormat(event.target.value as McpFormat | "")}>
+              <option value="">不管理 MCP</option>
+              {FORMATS.map((item) => (
+                <option key={item.id} value={item.id}>
+                  與 {item.label} 相同
+                </option>
+              ))}
+            </select>
+          </label>
+          {format && (
+            <>
+              <label className="field">
+                全域的 MCP 設定檔
+                <input value={globalMcp} placeholder={`~/.my-agent/${file}`} onChange={(event) => setGlobalMcp(event.target.value)} />
+              </label>
+              <label className="field">
+                專案的 MCP 設定檔
+                <input value={projectMcp} placeholder={`.my-agent/${file}`} onChange={(event) => setProjectMcp(event.target.value)} />
+              </label>
+              <p className="hint">至少填一個，留空的不管理。只會改動 MCP 的部分，檔案中的其他設定會保留。</p>
+            </>
+          )}
+        </>
+      )}
     </Modal>
   );
 }

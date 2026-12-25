@@ -10,7 +10,7 @@
 | 平台 | Windows、macOS |
 | 技術 | Rust + Tauri 2，介面用 HTML / TypeScript |
 | 資料庫 | SQLite |
-| 支援的 Agent | Skill：Claude Code、Codex、Antigravity、Vibe、GitHub Copilot、Gemini CLI、OMP，以及自訂的 Agent。MCP：前四個 |
+| 支援的 Agent | Claude Code、Codex、Antigravity、Vibe、GitHub Copilot、Gemini CLI、OMP，以及自訂的 Agent；Skill 與 MCP 都適用 |
 | MCP 內容 | 設定為主，可選擇附上程式檔 |
 | Skill 部署 | 預設複製，可改用連結 |
 | 啟用粒度 | 全域或專案 × Agent |
@@ -39,16 +39,24 @@
 
 ### 2.2 MCP
 
-| 工具 | 專案 | 全域 | 寫法 |
+| Agent | 專案 | 全域 | 寫法 |
 |---|---|---|---|
 | Claude Code | `.mcp.json` | `.claude.json` | `mcpServers.<名稱>`；遠端需寫 `type` |
 | Codex | `.codex/config.toml` | `.codex/config.toml` | `[mcp_servers.<名稱>]`；標頭用 `http_headers` |
 | Antigravity | `.agents/mcp_config.json` | `.gemini/config/mcp_config.json` | `mcpServers.<名稱>`；遠端用 `serverUrl` |
 | Vibe | `.vibe/config.toml` | `.vibe/config.toml` | `[[mcp_servers]]` 陣列，含 `name`、`transport` |
+| GitHub Copilot CLI | `.mcp.json`（與 Claude Code 共用） | `.copilot/mcp-config.json` | `mcpServers.<名稱>`；含 `type`，全域另寫必填的 `tools`，預設 `["*"]` |
+| Gemini CLI | `.gemini/settings.json` | `.gemini/settings.json` | `mcpServers.<名稱>`；遠端用 `url` 加 `type`，不用已淘汰的 `httpUrl` |
+| OMP | `.omp/mcp.json` | `.omp/agent/mcp.json` | `mcpServers.<名稱>`；含 `type` |
 
-- 全域與專案同名時，Claude Code、Codex、Vibe 使用專案的；Antigravity 未查到。
-- **SSE 只有 Claude Code 能用**，其他工具停用該格並說明原因。
-- **專案需先被信任**：Codex 與 Vibe 只讀取受信任專案的設定；Claude Code 首次使用 `.mcp.json` 會要求核准。本程式只提示，不代為修改信任設定。
+- **Copilot 在專案中與 Claude Code 共用 `.mcp.json`**：同一個資料夾有這個檔案時，Copilot 會整個忽略 `.github/mcp.json`，分開寫就讀不到。專案原本有 `.github/mcp.json` 而將新增 `.mcp.json` 時，預覽會提醒。VS Code 的 Copilot 使用另一種設定檔，不支援。
+- **OMP 另外會讀**專案的 `.mcp.json` 與 `.codex/config.toml`，同名時以自己的為準。
+- 沒有勾選、但會從別的設定檔讀到的 Agent，以虛線標示。這種情況無法只給其中一個。
+- 多個 Agent 共用同一個設定檔時只寫一份，全部取消後才移除。
+- 自訂的 Agent 可分別指定全域與專案的設定檔，格式選擇與某個內建 Agent 相同。副檔名必須符合格式；已被使用的檔案只能選相同的格式。內建 Agent 的位置不能修改。
+- 全域與專案同名時，Claude Code、Codex、Vibe、Copilot、OMP 使用專案的；Antigravity 與 Gemini CLI 未驗證。
+- **Codex、Antigravity 與 Vibe 不支援 SSE**，會停用該圖示並說明原因。
+- **專案需先被信任**：Codex、Vibe 與 Copilot 只讀取受信任專案的設定；Claude Code 首次使用 `.mcp.json` 會要求核准。本程式只提示，不代為修改信任設定。
 - Vibe 的 `command` 若是字串會依空白切開，因此一律寫成陣列，避免路徑含空白時出錯。
 
 ## 3. 功能
@@ -84,7 +92,7 @@
   - 一次移除兩個以上時，先列出名稱與位置並確認。加入則立即寫入。
 - 遇到不是本程式寫入、或被手動改過的內容時，先不寫入任何東西，列出位置讓使用者選擇略過、備份後覆蓋（或移除）、或保留檔案但不再管理。
 - 立即寫入只處理這次開關的位置。庫中的 Skill 更新、Agent 的資料夾改變，或寫入失敗時，會列為「待套用」。
-- MCP 以矩陣勾選，按「預覽並套用」後才寫入。預覽會列出新增、更新、移除哪些項目，也包含待套用的 Skill。
+- MCP 也以卡片顯示，點選 Agent 圖示後，按「預覽並套用」才寫入。專案的卡片會標示全域已啟用給哪些 Agent。預覽會列出新增、更新、移除哪些項目，也包含待套用的 Skill。
 
 ### 3.4 匯入現有項目
 
@@ -99,7 +107,7 @@
 
 - 預設顯示在本機偵測到的 Agent（看設定資料夾是否存在），也可自行顯示或隱藏。隱藏不會移除已加入的內容；仍在使用的會繼續顯示在卡片上。
 - 可修改全域與專案的 Skill 資料夾。全域資料夾必須在使用者資料夾之內，專案資料夾必須在專案之內。修改後，已加入的 Skill 列為待套用。
-- 自訂的 Agent 只管理 Skill。仍有 Skill 使用時不能刪除。
+- 自訂的 Agent 可以管理 Skill、MCP 或兩者。改了 MCP 設定檔的位置，舊檔中的項目會列為移除。仍有 Skill 或 MCP 使用時不能刪除。
 
 ### 3.6 Preset
 
@@ -128,6 +136,7 @@
 
 - 專案與「全域」都有「還原」：選一次備份，勾選要還原的 Skill 與 MCP。每個項目會標示目前沒有、內容不同、相同或無法還原。
 - 還原前先把目前的內容另外備份；原本的備份保留不動，也不會在這次被清理。
+- 還原到備份當時的位置，即使自訂 Agent 的設定檔後來改過。
 - MCP 以單一項目還原，不整份覆蓋設定檔，因此備份之後加入的其他設定不受影響。
 - 不改變開關，也不改部署紀錄。還原的內容若與勾選的不同，之後套用時依第 4 節列為更新或衝突。
 - 還原可能含金鑰的 MCP 時，若設定檔已被 Git 追蹤，需要先確認。還原不會更新 `.git/info/exclude`。
@@ -182,11 +191,11 @@ backups/
 | `skills` | 名稱、描述、內容雜湊、時間 |
 | `mcps` | 名稱、類型、command、args、env、cwd、url、headers、附檔雜湊 |
 | `projects` | 名稱、路徑、是否寫入 Git exclude、是否為全域 |
-| `agents` | 自訂的 Agent，以及內建 Agent 改過的資料夾與顯示設定 |
+| `agents` | 自訂的 Agent，以及內建 Agent 改過的資料夾與顯示設定；自訂的另有 MCP 格式與設定檔 |
 | `project_skills` | 專案 × Skill × Agent |
 | `presets`、`preset_skills` | Preset 與其中的 Skill |
-| `project_mcps` | 專案 × MCP × 工具，以及要保留的其他欄位 |
-| `deployments` | 已寫入的項目、所在資料夾或工具、雜湊（連結則記 Skill 編號）、時間 |
+| `project_mcps` | 專案 × MCP × Agent，以及要保留的其他欄位 |
+| `deployments` | 已寫入的項目、所在資料夾或 MCP 設定檔（含格式）、雜湊（連結則記 Skill 編號）、時間 |
 | `settings` | 備份保留次數、放置方式 |
 
 從 v0.1.x 升級時，原本的勾選會換成對應的 Agent，不動任何檔案。Codex 與 Vibe 原本共用 `.agents/skills`，升級後改用各自的資料夾，會列為「待套用」；套用時舊的搬進備份。升級後的資料庫不能再用舊版開啟。
@@ -247,6 +256,14 @@ macOS 上的連結只有自動測試，**未在實機操作**。
 | Vibe 3.1.5 | 通過 | 通過 |
 | Antigravity CLI 1.5.20 | 通過 | **未驗證**：本機未登入，依官方文件實作 |
 
+2026-12-25 在假的使用者資料夾中，由除錯版視窗寫入全域與專案的設定，再讓工具讀取：
+
+| 工具 | 結果 |
+|---|---|
+| GitHub Copilot CLI 1.0.107 | `mcp list` 讀到全域與專案的項目，stdio、HTTP、SSE 的類型與 `tools`、`cwd`、`env` 都正確；**未啟動 MCP**。另外確認了忽略 `.github/mcp.json`、需要信任資料夾，以及同名時專案優先 |
+| OMP 19.4.1 | 啟動了全域、`.omp/mcp.json`、`.mcp.json` 與 `.codex/config.toml` 中的 stdio MCP，`cwd` 與 `env` 正確。同名時的順序只查過原始碼 |
+| Gemini CLI | **未實測**：本機未安裝，依原始碼與官方文件實作 |
+
 - Windows 上啟動 `npx` 不需要 `cmd /c`。
 - 遠端（HTTP、SSE）MCP 只驗證過寫入格式，未實際連線。
 - macOS 版本尚未執行過。
@@ -264,4 +281,7 @@ Agent 的配置方式參考 [skills-manager](https://github.com/xingkongliang/sk
 [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)、
 [Antigravity Skills](https://antigravity.google/docs/skills)、
 [Antigravity MCP](https://antigravity.google/docs/mcp/)、
+[GitHub Copilot MCP](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers)、
+[Gemini CLI MCP](https://geminicli.com/docs/tools/mcp-server/)、
+[OMP MCP](https://github.com/can1357/oh-my-pi)、
 [Vibe Skill 文件](https://github.com/mistralai/mistral-vibe/blob/main/vibe/plugins/builtins/vibe/skills/vibe/SKILL.md)
