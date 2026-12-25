@@ -66,6 +66,8 @@ nav button[aria-current]::before { content: ""; position: absolute; inset: 0 aut
 nav .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 nav .badge { margin-left: auto; align-self: center; }
 .agent-mark { display: grid; place-items: center; flex: none; width: 24px; height: 24px; margin-inline: -3px; border: 1px solid var(--control); border-radius: 6px; background: var(--panel); color: var(--text); font-size: 11px; font-weight: 700; line-height: 1; }
+.agent-mark img, .agent-mark svg { display: block; width: 16px; height: 16px; }
+.heading > .agent-mark img, .heading > .agent-mark svg { width: 30px; height: 30px; }
 .heading > .agent-mark { width: 48px; height: 48px; margin: 0; border-radius: 10px; font-size: 19px; background: var(--select); border-color: var(--select-line); }
 .themes { position: relative; z-index: 1; align-self: center; display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }
 .themes label { display: grid; place-items: center; width: 40px; height: 28px; border-radius: 6px; color: var(--muted); cursor: pointer; }
@@ -164,6 +166,7 @@ main > .detail { height: 100%; }
 .skill-card dd { margin: 0; color: var(--text); }
 /* 詳細列表：各列共用外層的欄寬，欄位才會對齊。 */
 .rows { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto fit-content(272px) auto; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.rows.plain { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto auto; }
 .rows:empty { display: none; }
 .rows > li, .item-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
 .rows > li + li { border-top: 1px solid var(--line); }
@@ -175,7 +178,7 @@ main > .detail { height: 100%; }
 .item-row .tile .icon { width: 17px; height: 17px; }
 .item-row .about { min-width: 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .item-row .about p { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
-.item-row > button { grid-column: 5; }
+.item-row > button { grid-column: -2; }
 .item-row > .row { gap: 4px; }
 .item-row.selectable:hover { background: var(--head); }
 .item-row.selectable:has(:checked) { background: var(--select); }
@@ -189,6 +192,12 @@ main > .detail { height: 100%; }
 .agent-switches .agent-mark { margin: 0; color: var(--muted); }
 .agent-switches [aria-pressed="true"] .agent-mark { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .agent-switches .reached .agent-mark { border: 1.5px dashed var(--accent); color: var(--accent-text); }
+.agent-list { display: grid; gap: 4px; }
+.agent-list label { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 8px; cursor: pointer; }
+.agent-list label:hover { background: var(--head); }
+.agent-list label:has(:disabled) { cursor: default; }
+.agent-list .agent-mark { margin: 0; }
+.agent-list span:last-child { display: grid; min-width: 0; overflow-wrap: anywhere; }
 .agent-switches [aria-pressed="mixed"] .agent-mark { border: 2px solid var(--accent); color: var(--accent-text); background: var(--select); }
 .toggle[aria-pressed="true"] { background: var(--select); border-color: var(--select-line); }
 .selectable { cursor: pointer; user-select: none; }
@@ -322,12 +331,12 @@ dialog footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12p
 
 @media (max-width: 1020px) {
   /* 放不下五欄時，說明移到名稱下方。 */
-  .rows { grid-template-columns: minmax(0, 1fr) auto fit-content(150px) auto; }
+  .rows { grid-template-columns: minmax(0, 1fr) auto auto auto; }
+  .rows.plain { grid-template-columns: minmax(0, 1fr) auto auto; }
   .row-head > :nth-child(2) { display: none; }
   .item-row > * { grid-row: 1 / span 2; }
   .item-row > .name { grid-row: 1; }
   .item-row > .about { grid-area: 2 / 1; }
-  .item-row > button { grid-column: 4; }
   #root { grid-template-columns: 190px minmax(0, 1fr); }
   .page { grid-template-columns: 226px minmax(0, 1fr); }
   nav h1 { font-size: 16px; gap: 8px; padding-inline: 8px; }

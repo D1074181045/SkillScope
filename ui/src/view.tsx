@@ -33,12 +33,12 @@ export function ViewSwitch({ view, onChange }: { view: View; onChange: (view: Vi
   );
 }
 
-/** 詳細列表的欄位名稱；欄位與下方各列對齊。 */
-export const RowHead = ({ detail }: { detail: string }) => (
+/** 詳細列表的欄位名稱；欄位與下方各列對齊。單一 Agent 的頁面不必再列出 Agent，沒有 `last`。 */
+export const RowHead = ({ detail, last }: { detail: string; last?: string }) => (
   <li className="row-head" aria-hidden="true">
     <span>名稱</span>
     <span>{detail}</span>
     <span>狀態</span>
-    <span>Agent</span>
+    {last && <span>{last}</span>}
   </li>
 );

@@ -40,7 +40,7 @@
 - `agent.rs` 的 `also` 漏填時不會報錯，但同一個 Skill 會被該 Agent 讀到兩次，介面也不會提醒。要實測它還會讀哪些資料夾，不要照抄其他專案的清單：skills-manager 寫的 Copilot 專案路徑，實測就讀不到。
 - `also_mcp` 也一樣：漏填時，介面不會標示那個 Agent 仍讀得到。要用會留下紀錄的測試 MCP 實測。
 - `Tool` 是 MCP 設定檔的格式，內建 Agent 的 key 必須有同名的格式。`supports` 預設支援 SSE，不支援的要自己加進去。
-- 縮寫圖示在 `ui/src/icons.tsx`，漏了會改用名稱開頭的字。
+- 圖示在 `ui/src/agentIcons.ts`，彩色與單色各一份，漏了會改用單色或名稱開頭的字。來源與授權要一併寫進 `ui/src/agents/NOTICE.md`。
 
 **介面**
 - 在 `ui` 執行型別檢查要用 `npx tsc --noEmit`，不要在 `npx` 與 `tsc` 之間加參數。`--noEmit` 一旦失效，會在 `src` 產生 `.js`，Vite 會優先讀到這些舊檔，之後改 `.tsx` 都沒有作用。

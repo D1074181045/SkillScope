@@ -14,6 +14,7 @@ import {
   mcpReads,
   type Skill,
 } from "./api";
+import { AgentPicker, type AgentState, AgentSwitches } from "./agentSwitches";
 import { Detected, GlobalImport, useUnmanaged } from "./GlobalImport";
 import { AgentMark, Icon, Info, Tile } from "./icons";
 import { ApplyDialog, describe, pendingCount, RemoveDialog } from "./Plan";
@@ -55,6 +56,7 @@ export function Workspace(props: Props) {
   const [preset, setPreset] = useState<Preset>();
   const [removing, setRemoving] = useState<{ skills: Skill[]; agents: Agent[] }>();
   const [query, setQuery] = useState("");
+  const [picking, setPicking] = useState<number>();
   const [view, setView] = useView();
   const local = useUnmanaged(project.global ? undefined : project.id, skills);
   const all = project.global ? props.found : local;
@@ -72,6 +74,9 @@ export function Workspace(props: Props) {
   // 自訂的 Agent 可以只管理 MCP。
   const mcpOnly = !!agent && !agent.global_dir && active.length === 0;
   const pending = typeof plan === "object" ? pendingCount(plan) : 0;
+  const itemsOf = (skill: Skill) => (typeof plan === "object" ? plan.items.filter((item) => item.kind === "skill" && item.name === skill.name) : []);
+  // 放在這一層：關掉最後一個 Agent 時，那一列會消失，視窗仍要留著。
+  const picked = skills.find((skill) => skill.id === picking);
   const remove = (list: Skill[], from: Agent[]) => {
     if (list.length > 1) setRemoving({ skills: list, agents: from });
     else void change({ project, skills: list, agents: from.map((item) => item.key), enabled: false });
@@ -147,8 +152,8 @@ export function Workspace(props: Props) {
           </div>
         </div>}
         {!mcpOnly && active.length === 0 && <p className="empty">{skills.length === 0 ? "Skill 庫是空的，先到「Skill 庫」上傳。" : "還沒有加入 Skill。"}</p>}
-        <ul className={view}>
-          {view === "rows" && visible.length > 0 && <RowHead detail="說明" />}
+        <ul className={view === "rows" && agent ? "rows plain" : view}>
+          {view === "rows" && visible.length > 0 && <RowHead detail="說明" last={agent ? undefined : "Agent"} />}
           {visible.map((skill) => (
             <SkillCard
               key={skill.id}
@@ -158,10 +163,11 @@ export function Workspace(props: Props) {
               agents={shown}
               global={project.global}
               chosen={chosen(skill)}
-              items={typeof plan === "object" ? plan.items.filter((item) => item.kind === "skill" && item.name === skill.name) : []}
+              items={itemsOf(skill)}
               busy={locked}
               selection={selection.active ? selection : undefined}
               onChange={(keys, enabled) => void change({ project, skills: [skill], agents: keys, enabled })}
+              onMore={() => setPicking(skill.id)}
             />
           ))}
         </ul>
@@ -223,6 +229,16 @@ export function Workspace(props: Props) {
             setDialog(undefined);
             void change({ project, skills: list, agents: keys, enabled: true });
           }}
+        />
+      )}
+      {picked && (
+        <AgentPicker
+          name={picked.name}
+          note="勾選後立即寫入，取消勾選會把資料夾搬進備份。"
+          states={skillStates(shown, project.global, chosen(picked), itemsOf(picked))}
+          busy={locked}
+          onChange={(key, enabled) => void change({ project, skills: [picked], agents: [key], enabled })}
+          onClose={() => setPicking(undefined)}
         />
       )}
       {removing && (
@@ -364,6 +380,7 @@ function SkillCard(props: {
   /** 多選模式時才有；整張卡片改為勾選。 */
   selection?: Selection;
   onChange: (agents: string[], enabled: boolean) => void;
+  onMore: () => void;
 }) {
   const { skill, agent, agents, global, chosen, items, busy, selection } = props;
   const mine = agent ? items.filter((item) => agentReads(agent, global).includes(item.slot)) : items;
@@ -380,11 +397,9 @@ function SkillCard(props: {
       {mine.some((item) => item.linked) && <span className="tag">連結</span>}
     </span>
   );
-  const switches = agent ? (
-    <span>{agent.name}</span>
-  ) : (
+  const switches = !agent && (
     <span inert={!!selection}>
-      <AgentSwitches agents={agents} global={global} chosen={chosen} items={items} label={skill.name} busy={busy} onChange={(key, on) => props.onChange([key], on)} />
+      <AgentSwitches states={skillStates(agents, global, chosen, items)} label={skill.name} busy={busy} onChange={(key, on) => props.onChange([key], on)} onMore={props.onMore} />
     </span>
   );
   if (props.view === "rows") {
@@ -416,7 +431,7 @@ function SkillCard(props: {
       <p title={skill.description}>{skill.description}</p>
       <div className="row spread">
         {tags}
-        {!agent && switches}
+        {switches}
       </div>
     </>
   );
@@ -442,7 +457,7 @@ function BatchSwitches(props: { agents: Agent[]; skills: Skill[]; chosen: (skill
             disabled={props.busy || total === 0 || (on === 0 && !agent.visible)}
             onClick={() => props.onChange(agent, !removing)}
           >
-            <AgentMark id={agent.key} name={agent.name} />
+            <AgentMark id={agent.key} name={agent.name} mono />
           </button>
         );
       })}
@@ -450,40 +465,14 @@ function BatchSwitches(props: { agents: Agent[]; skills: Skill[]; chosen: (skill
   );
 }
 
-/** 一排 Agent 開關；沒開啟但會從別的資料夾讀到的，另外標示。 */
-export function AgentSwitches(props: {
-  agents: Agent[];
-  global: boolean;
-  chosen: string[];
-  items: PlanItem[];
-  label: string;
-  busy: boolean;
-  onChange: (agent: string, enabled: boolean) => void;
-}) {
-  const present = props.items.filter((item) => item.action !== "add" && item.action !== "remove").map((item) => item.slot);
-  return (
-    <span className="agent-switches" role="group" aria-label={`${props.label} 的 Agent`}>
-      {props.agents.map((agent) => {
-        const on = props.chosen.includes(agent.key);
-        const from = present.find((dir) => agentReads(agent, props.global).includes(dir));
-        const reached = !on && from;
-        const note = on ? "已加入，點一下移除" : reached ? `沒有加入，但會從 ${from} 讀到` : "點一下加入";
-        return (
-          <button
-            key={agent.key}
-            className={reached ? "reached" : undefined}
-            aria-pressed={on}
-            aria-label={`${agent.name}：${note}`}
-            title={`${agent.name}：${note}`}
-            disabled={props.busy}
-            onClick={() => props.onChange(agent.key, !on)}
-          >
-            <AgentMark id={agent.key} name={agent.name} />
-          </button>
-        );
-      })}
-    </span>
-  );
+/** 每個 Agent 是否放了這個 Skill；沒開啟但會從別的資料夾讀到的，另外標示。 */
+export function skillStates(agents: Agent[], global: boolean, chosen: string[], items: PlanItem[]): AgentState[] {
+  const present = items.filter((item) => item.action !== "add" && item.action !== "remove").map((item) => item.slot);
+  return agents.map((agent) => {
+    if (chosen.includes(agent.key)) return { agent, on: true, status: "已加入", hint: "點一下移除" };
+    const from = present.find((dir) => agentReads(agent, global).includes(dir));
+    return from ? { agent, on: false, reached: true, status: `沒有加入，但會從 ${from} 讀到` } : { agent, on: false, status: "", hint: "點一下加入" };
+  });
 }
 
 /** 選擇要放進哪些 Agent。 */
@@ -600,20 +589,32 @@ function mcpSource(agent: Agent, agents: Agent[], chosen: string[], global: bool
 
 function McpList(props: { view: View; project: Project; global?: Project; agent?: Agent; agents: Agent[]; mcps: Mcp[]; items: PlanItem[] } & Actions) {
   const { view, project, agent, agents, mcps, run, busy } = props;
+  const [picking, setPicking] = useState<number>();
   const chosen = (mcp: Mcp, from: Project = project) => from.mcps.filter((choice) => choice.mcp_id === mcp.id).map((choice) => choice.agent);
   const usable = (item: Agent) => item.visible && mcpFile(item, project.global);
   // 改為不顯示或不再管理 MCP 的 Agent 若仍在使用，還是要看得到才能關閉。
   const shown = agent ? [agent] : agents.filter((item) => usable(item) || project.mcps.some((choice) => choice.agent === item.key));
   if (!shown.some((item) => mcpFile(item, project.global)) && project.mcps.length === 0) return null;
   const name = (key: string) => agents.find((item) => item.key === key)?.name ?? key;
+  const states = (mcp: Mcp): AgentState[] => {
+    const keys = chosen(mcp);
+    return shown.map((item) => {
+      if (keys.includes(item.key)) return { agent: item, on: true, status: "已勾選", hint: "點一下取消" };
+      const from = mcpSource(item, agents, keys, project.global);
+      const blocked = !usable(item) ? "這裡沒有設定 MCP 設定檔" : mcp.transport === "sse" && !item.sse ? "不支援 SSE" : undefined;
+      if (from) return { agent: item, on: false, reached: true, blocked, status: `沒有勾選，但會從 ${from} 讀到` };
+      return { agent: item, on: false, blocked, status: blocked ?? "", hint: blocked ? undefined : "點一下勾選" };
+    });
+  };
+  const toggle = (mcp: Mcp, key: string, on: boolean) => void run(() => api.setMcp(project.id, { mcp_id: mcp.id, agent: key }, on));
+  const picked = mcps.find((mcp) => mcp.id === picking);
   return (
     <>
       <h3>MCP</h3>
       {mcps.length === 0 && <p className="empty">MCP 庫是空的，先到「MCP 庫」新增。</p>}
       <ul className={view}>
-        {view === "rows" && mcps.length > 0 && <RowHead detail="連線方式" />}
+        {view === "rows" && mcps.length > 0 && <RowHead detail="連線方式" last={agent ? "啟用" : "Agent"} />}
         {mcps.map((mcp) => {
-          const keys = chosen(mcp);
           const files = shown.map((item) => mcpFile(item, project.global)?.path);
           const items = props.items.filter((item) => item.name === mcp.name && (!agent || files.includes(item.target)));
           const state = worst(items) ?? (items.length > 0 ? "remove" : undefined);
@@ -624,29 +625,23 @@ function McpList(props: { view: View; project: Project; global?: Project; agent?
           const elsewhere = inherited.length > 0 && (
             <small title={wins.length > 0 ? `同名時，${wins.map(name).join("、")} 使用專案版本` : undefined}>全域已啟用：{inherited.map(name).join("、")}</small>
           );
-          const switches = (
-            <span className="agent-switches" role="group" aria-label={`${mcp.name} 的 Agent`}>
-              {shown.map((item) => {
-                const on = keys.includes(item.key);
-                const from = on ? undefined : mcpSource(item, agents, keys, project.global);
-                const blocked = on ? "" : !usable(item) ? "這裡沒有設定 MCP 設定檔" : mcp.transport === "sse" && !item.sse ? "不支援 SSE" : "";
-                const note = on ? "已勾選，點一下取消" : from ? `沒有勾選，但會從 ${from} 讀到` : blocked || "點一下勾選";
-                return (
-                  <button
-                    key={item.key}
-                    className={from ? "reached" : undefined}
-                    aria-pressed={on}
-                    aria-label={`${item.name}：${note}`}
-                    title={`${item.name}：${note}`}
-                    disabled={busy || !!blocked}
-                    onClick={() => void run(() => api.setMcp(project.id, { mcp_id: mcp.id, agent: item.key }, !on))}
-                  >
-                    <AgentMark id={item.key} name={item.name} />
-                  </button>
-                );
-              })}
-            </span>
-          );
+          const list = states(mcp);
+          const switches =
+            agent && view === "rows" ? (
+              list.map(({ on, blocked, status }) => (
+                <input
+                  key={mcp.id}
+                  type="checkbox"
+                  aria-label={`啟用 ${mcp.name}`}
+                  title={blocked ?? status}
+                  checked={on}
+                  disabled={busy || !!blocked}
+                  onChange={() => toggle(mcp, agent.key, !on)}
+                />
+              ))
+            ) : (
+              <AgentSwitches states={list} label={mcp.name} busy={busy} onChange={(key, on) => toggle(mcp, key, on)} onMore={() => setPicking(mcp.id)} />
+            );
           return view === "rows" ? (
             <li key={mcp.id}>
               <div className="item-row">
@@ -676,8 +671,18 @@ function McpList(props: { view: View; project: Project; global?: Project; agent?
           );
         })}
       </ul>
+      {picked && (
+        <AgentPicker
+          name={picked.name}
+          note="關閉這個視窗後，要按「預覽並套用」才會寫入 Agent 的設定檔。"
+          states={states(picked)}
+          busy={busy}
+          onChange={(key, on) => toggle(picked, key, on)}
+          onClose={() => setPicking(undefined)}
+        />
+      )}
       <p className="hint">
-        MCP 會改到各 Agent 的設定檔，點選圖示後要按「預覽並套用」才寫入。
+        MCP 會改到各 Agent 的設定檔，勾選後要按「預覽並套用」才寫入。
         {!project.global &&
           "虛線圖示代表沒有勾選，但會從其他 Agent 的設定檔讀到：Claude Code 與 GitHub Copilot 共用 .mcp.json，OMP 也會讀它和 Codex 的設定檔，所以無法只給其中一個。Codex、Vibe 與 Copilot 只讀取受信任的專案；Claude Code 第一次使用專案 MCP 時會要求核准。"}
       </p>

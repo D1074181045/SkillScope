@@ -8,7 +8,8 @@ import { RepoImport } from "./RepoImport";
 import { Names, SelectionBar, useSelection } from "./selection";
 import type { Change } from "./skillChange";
 import { type Actions, Confirm, formatDate, formatSize, matches, Modal, UsedBy, useFileDrop } from "./ui";
-import { AgentSwitches } from "./Workspace";
+import { AgentSwitches } from "./agentSwitches";
+import { skillStates } from "./Workspace";
 
 const count = (list: ImportOutcome[], status: ImportOutcome["status"]) =>
   list.filter((item) => item.status === status).length;
@@ -177,10 +178,12 @@ export function Skills({ skills, agents, presets, projects, global, plan, found,
                   <Icon name="globe" />
                   全域
                   <AgentSwitches
-                    agents={agents.filter((agent) => agent.visible && agent.global_dir)}
-                    global
-                    chosen={global.skills.filter((choice) => choice.skill_id === selected.id).map((choice) => choice.agent)}
-                    items={typeof plan === "object" ? plan.items.filter((item) => item.kind === "skill" && item.name === selected.name) : []}
+                    states={skillStates(
+                      agents.filter((agent) => agent.visible && agent.global_dir),
+                      true,
+                      global.skills.filter((choice) => choice.skill_id === selected.id).map((choice) => choice.agent),
+                      typeof plan === "object" ? plan.items.filter((item) => item.kind === "skill" && item.name === selected.name) : [],
+                    )}
                     label={selected.name}
                     busy={busy}
                     onChange={(agent, enabled) => void change({ project: global, skills: [selected], agents: [agent], enabled })}

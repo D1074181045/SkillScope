@@ -1,3 +1,5 @@
+import { COLOR, MONO } from "./agentIcons";
+
 const PATHS = {
   grid: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
   list: "M8 6h12M8 12h12M8 18h12M4 6v.01M4 12v.01M4 18v.01",
@@ -49,22 +51,26 @@ export const Tile = ({ kind, large }: { kind: keyof typeof TILES; large?: boolea
   </span>
 );
 
-const MARKS: Record<string, string> = {
-  claude: "CC",
-  codex: "Cx",
-  antigravity: "AG",
-  vibe: "Vi",
-  copilot: "GH",
-  gemini: "Ge",
-  omp: "OM",
+/** Agent 的圖示；完整名稱由旁邊的文字或 title 說明。自訂的 Agent 沒有圖示，用名稱開頭的字。 */
+export const AgentMark = ({ id, name, mono }: { id: string; name: string; mono?: boolean }) => {
+  const color = mono ? undefined : COLOR[id];
+  const shape = MONO[id];
+  return (
+    <span className="agent-mark" aria-hidden="true">
+      {color ? (
+        <img src={color} alt="" draggable={false} />
+      ) : shape ? (
+        <svg viewBox={shape.box ?? "0 0 24 24"}>
+          <path d={shape.path} fill="currentColor" fillRule="evenodd" />
+        </svg>
+      ) : /^[!-~]{2}/.test(name) ? (
+        name.slice(0, 2)
+      ) : (
+        [...name][0]
+      )}
+    </span>
+  );
 };
-
-/** Agent 的縮寫；完整名稱由旁邊的文字或 title 說明。 */
-export const AgentMark = ({ id, name }: { id: string; name: string }) => (
-  <span className="agent-mark" aria-hidden="true">
-    {MARKS[id] ?? (/^[!-~]{2}/.test(name) ? name.slice(0, 2) : [...name][0])}
-  </span>
-);
 
 /** 補充說明；滑鼠停留時顯示。 */
 export const Info = ({ text }: { text: string }) => (

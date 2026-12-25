@@ -36,6 +36,10 @@
 
 金鑰以明文存在本機的 SQLite，套用時也以明文寫入專案的設定檔，預設會排除在 Git 之外。
 
+## 圖示來源
+
+Agent 的圖示取自 [Lobe Icons](https://github.com/lobehub/lobe-icons) 與 [oh-my-pi](https://github.com/can1357/oh-my-pi)，授權見 [NOTICE.md](ui/src/agents/NOTICE.md)。名稱與標誌屬於各自的擁有者，只用來標示支援的 Agent，SkillScope 與這些公司沒有合作關係。
+
 ## 開發
 
 需要 Rust、Node.js 24；Windows 另需 Visual Studio C++ 建置工具，macOS 需要 Xcode Command Line Tools。
