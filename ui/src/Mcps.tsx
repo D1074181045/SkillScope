@@ -1,9 +1,10 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { api, type GlobalItem, type KeyValue, type Mcp, type McpInput, type Transport, type Project } from "./api";
 import { Detected } from "./GlobalImport";
 import { Icon, Tile } from "./icons";
 import { type Actions, Confirm, Modal, UsedBy } from "./ui";
+import { Usage } from "./usage";
 
 const TRANSPORTS: { id: Transport; label: string; note?: string }[] = [
   { id: "stdio", label: "stdio（本機程式）" },
@@ -22,7 +23,16 @@ const EMPTY: McpInput = {
   headers: [],
 };
 
-export function Mcps({ mcps, global, found, run, busy }: { mcps: Mcp[]; global?: Project; found: GlobalItem[] } & Actions) {
+interface Props extends Actions {
+  mcps: Mcp[];
+  projects: Project[];
+  global?: Project;
+  found: GlobalItem[];
+  /** 前往使用某個 MCP 的位置。 */
+  onOpen: (project: Project) => void;
+}
+
+export function Mcps({ mcps, projects, global, found, onOpen, run, busy }: Props) {
   const [selected, setSelected] = useState<number | "new">();
   const [pasting, setPasting] = useState(false);
   const [draft, setDraft] = useState<McpInput>(EMPTY);
@@ -71,7 +81,16 @@ export function Mcps({ mcps, global, found, run, busy }: { mcps: Mcp[]; global?:
         {creating ? (
           <Editor key={`new-${draftKey}`} initial={draft} run={run} busy={busy} onSaved={setSelected} />
         ) : (
-          current && <Editor key={current.id} initial={current} mcp={current} run={run} busy={busy} onSaved={setSelected} />
+          current && (
+            <Editor key={current.id} initial={current} mcp={current} run={run} busy={busy} onSaved={setSelected}>
+              <Usage
+                name={current.name}
+                projects={projects}
+                used={(project) => project.mcps.some((choice) => choice.mcp_id === current.id)}
+                onOpen={onOpen}
+              />
+            </Editor>
+          )
         )}
       </section>
       {pasting && (
@@ -130,7 +149,7 @@ function Paste(props: { onClose: () => void; onSingle: (input: McpInput) => void
   );
 }
 
-function Editor(props: { initial: McpInput; mcp?: Mcp; onSaved: (id: number) => void } & Actions) {
+function Editor(props: { initial: McpInput; mcp?: Mcp; onSaved: (id: number) => void; children?: ReactNode } & Actions) {
   const { mcp, run, busy } = props;
   const pickInput = ({ name, transport, command, args, env, cwd, url, headers }: McpInput): McpInput => ({
     name, transport, command, args, env, cwd, url, headers,
@@ -184,6 +203,7 @@ function Editor(props: { initial: McpInput; mcp?: Mcp; onSaved: (id: number) => 
           </button>
         </div>
       </header>
+      {props.children && <div className="meta">{props.children}</div>}
       <div className="fields">
         <h3 className="section">
           <Icon name="sliders" />

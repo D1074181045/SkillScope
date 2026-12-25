@@ -466,7 +466,7 @@ function BatchSwitches(props: { agents: Agent[]; skills: Skill[]; chosen: (skill
 }
 
 /** 每個 Agent 是否放了這個 Skill；沒開啟但會從別的資料夾讀到的，另外標示。 */
-export function skillStates(agents: Agent[], global: boolean, chosen: string[], items: PlanItem[]): AgentState[] {
+function skillStates(agents: Agent[], global: boolean, chosen: string[], items: PlanItem[]): AgentState[] {
   const present = items.filter((item) => item.action !== "add" && item.action !== "remove").map((item) => item.slot);
   return agents.map((agent) => {
     if (chosen.includes(agent.key)) return { agent, on: true, status: "已加入", hint: "點一下移除" };

@@ -30,6 +30,7 @@ interface Data {
 
 function App() {
   const [page, setPage] = useState<Page>("skills");
+  const [presetId, setPresetId] = useState<number>();
   const [data, setData] = useState<Data>();
   const [plans, setPlans] = useState<Record<number, Plan | string>>({});
   const [busy, setBusy] = useState(false);
@@ -90,8 +91,12 @@ function App() {
     if (path) await run(async () => setPage(`project:${await api.addProject(path)}`));
   };
 
+  const go = (id: Page, preset?: number) => {
+    setPresetId(preset);
+    setPage(id);
+  };
   const link = (id: Page, icon: ReactNode, label: string, count?: ReactNode) => (
-    <button key={id} aria-current={page === id ? "page" : undefined} title={label} onClick={() => setPage(id)}>
+    <button key={id} aria-current={page === id ? "page" : undefined} title={label} onClick={() => go(id)}>
       {icon}
       <span className="name">{label}</span>
       {count}
@@ -114,6 +119,7 @@ function App() {
   const inAgent = page.startsWith("agent:") ? agents.find((agent) => `agent:${agent.key}` === page) : undefined;
   const workspace = page === "global" || inAgent ? global : projects.find((project) => `project:${project.id}` === page);
   const actions = { run, busy };
+  const openPlace = (project: Project) => setPage(project.global ? "global" : `project:${project.id}`);
 
   return (
     <>
@@ -144,9 +150,9 @@ function App() {
         <ThemeSwitch />
       </nav>
       <main>
-        {data && page === "skills" && <Skills {...data} global={global} plan={global && plans[global.id]} found={found} change={change} {...actions} />}
-        {data && page === "mcps" && <Mcps mcps={data.mcps} global={global} found={found} {...actions} />}
-        {data && page === "presets" && <Presets {...data} {...actions} />}
+        {data && page === "skills" && <Skills {...data} global={global} found={found} change={change} onOpen={openPlace} onOpenPreset={(preset) => go("presets", preset.id)} {...actions} />}
+        {data && page === "mcps" && <Mcps {...data} global={global} found={found} onOpen={openPlace} {...actions} />}
+        {data && page === "presets" && <Presets {...data} initial={presetId} {...actions} />}
         {data && page === "settings" && <Settings key={restored} agents={agents} onRestored={() => setRestored((count) => count + 1)} {...actions} />}
         {data && workspace && (
           <Workspace

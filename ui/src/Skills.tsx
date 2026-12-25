@@ -1,6 +1,6 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useMemo, useState } from "react";
-import { type Agent, api, type GlobalItem, type ImportOutcome, type Plan, type Preset, type Project, type Skill, type SkillFile } from "./api";
+import { type Agent, api, type GlobalItem, type ImportOutcome, type Preset, type Project, type Skill, type SkillFile } from "./api";
 import { PresetDialog, SendDialog } from "./Batch";
 import { Detected } from "./GlobalImport";
 import { Icon, Tile } from "./icons";
@@ -8,8 +8,7 @@ import { RepoImport } from "./RepoImport";
 import { Names, SelectionBar, useSelection } from "./selection";
 import type { Change } from "./skillChange";
 import { type Actions, Confirm, formatDate, formatSize, matches, Modal, UsedBy, useFileDrop } from "./ui";
-import { AgentSwitches } from "./agentSwitches";
-import { skillStates } from "./Workspace";
+import { InPresets, Usage } from "./usage";
 
 const count = (list: ImportOutcome[], status: ImportOutcome["status"]) =>
   list.filter((item) => item.status === status).length;
@@ -20,13 +19,14 @@ interface Props extends Actions {
   presets: Preset[];
   projects: Project[];
   global?: Project;
-  /** 全域的比對結果。 */
-  plan?: Plan | string;
   found: GlobalItem[];
   change: Change;
+  /** 前往使用某個 Skill 的位置。 */
+  onOpen: (project: Project) => void;
+  onOpenPreset: (preset: Preset) => void;
 }
 
-export function Skills({ skills, agents, presets, projects, global, plan, found, change, run, busy }: Props) {
+export function Skills({ skills, agents, presets, projects, global, found, change, onOpen, onOpenPreset, run, busy }: Props) {
   const [selectedId, setSelectedId] = useState<number>();
   const [query, setQuery] = useState("");
   const [deleting, setDeleting] = useState<Skill[]>();
@@ -71,7 +71,6 @@ export function Skills({ skills, agents, presets, projects, global, plan, found,
 
   const visible = skills.filter((skill) => matches(skill, query));
   const selection = useSelection(skills, visible);
-  const groups = presets.filter((preset) => selected && preset.skills.includes(selected.id)).map((preset) => preset.name);
 
   return (
     <div className={over ? "page drop" : "page"}>
@@ -163,33 +162,19 @@ export function Skills({ skills, agents, presets, projects, global, plan, found,
                 <Icon name="calendar" />
                 更新於 {formatDate(selected.updated_at)}
               </span>
-              <span>
-                <Icon name="folder" />
-                {selected.used_by.length > 0 ? `使用於 ${selected.used_by.join("、")}` : "尚未使用"}
-              </span>
-              {groups.length > 0 && (
-                <span>
-                  <Icon name="bookmark" />
-                  {groups.join("、")}
-                </span>
-              )}
-              {global && (
-                <span>
-                  <Icon name="globe" />
-                  全域
-                  <AgentSwitches
-                    states={skillStates(
-                      agents.filter((agent) => agent.visible && agent.global_dir),
-                      true,
-                      global.skills.filter((choice) => choice.skill_id === selected.id).map((choice) => choice.agent),
-                      typeof plan === "object" ? plan.items.filter((item) => item.kind === "skill" && item.name === selected.name) : [],
-                    )}
-                    label={selected.name}
-                    busy={busy}
-                    onChange={(agent, enabled) => void change({ project: global, skills: [selected], agents: [agent], enabled })}
-                  />
-                </span>
-              )}
+              <InPresets
+                key={`presets-${selected.id}`}
+                name={selected.name}
+                presets={presets.filter((preset) => preset.skills.includes(selected.id))}
+                onOpen={onOpenPreset}
+              />
+              <Usage
+                key={selected.id}
+                name={selected.name}
+                projects={projects}
+                used={(project) => project.skills.some((choice) => choice.skill_id === selected.id)}
+                onOpen={onOpen}
+              />
             </div>
             <Files key={selected.content_hash} id={selected.id} />
           </>

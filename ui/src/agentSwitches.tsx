@@ -20,10 +20,10 @@ const LIMIT = 5;
 
 const rank = (state: AgentState) => (state.on ? 0 : state.reached ? 1 : state.blocked ? 3 : 2);
 
-/** 一排 Agent 開關；有 `onMore` 時，超過上限的收進「…」。 */
-export function AgentSwitches(props: { states: AgentState[]; label: string; busy: boolean; onChange: (agent: string, enabled: boolean) => void; onMore?: () => void }) {
+/** 一排 Agent 開關；超過上限的收進「…」。 */
+export function AgentSwitches(props: { states: AgentState[]; label: string; busy: boolean; onChange: (agent: string, enabled: boolean) => void; onMore: () => void }) {
   const { states, onMore } = props;
-  const short = !!onMore && states.length > LIMIT;
+  const short = states.length > LIMIT;
   // 已加入的排前面，才不會被收起來；同一組內維持原本的順序。
   const sorted = short ? [...states].sort((a, b) => rank(a) - rank(b)) : states;
   const shown = short ? sorted.slice(0, LIMIT) : sorted;

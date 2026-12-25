@@ -141,6 +141,14 @@ input[type="checkbox"]:disabled { opacity: 0.45; cursor: default; }
 .title .icon { color: var(--muted); }
 .meta { display: flex; flex-wrap: wrap; gap: 6px 28px; margin: 0 24px; padding: 14px 0; border-bottom: 1px solid var(--line); color: var(--muted); }
 .meta > span { display: inline-flex; align-items: center; gap: 8px; }
+.meta > .usage { flex: 1 0 100%; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.usage > button { max-width: min(220px, 100%); padding: 3px 11px; gap: 6px; border-radius: 99px; color: var(--text); }
+.usage > button > span { overflow: hidden; text-overflow: ellipsis; }
+.usage > button .icon { width: 16px; height: 16px; }
+.places { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; color: var(--text); }
+.places button { width: 100%; justify-content: start; gap: 12px; padding: 9px 10px; border-color: transparent; background: none; text-align: left; white-space: normal; }
+.places .label { flex: 1; min-width: 0; display: grid; overflow-wrap: anywhere; }
+.places small { color: var(--muted); }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .row > * { max-width: 100%; }
 .spread { justify-content: space-between; }

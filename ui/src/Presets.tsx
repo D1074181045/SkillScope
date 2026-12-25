@@ -3,8 +3,15 @@ import { api, type Preset, type Skill } from "./api";
 import { Icon, Tile } from "./icons";
 import { type Actions, Confirm, matches } from "./ui";
 
-export function Presets({ presets, skills, run, busy }: { presets: Preset[]; skills: Skill[] } & Actions) {
-  const [selectedId, setSelectedId] = useState<number | "new">();
+interface Props extends Actions {
+  presets: Preset[];
+  skills: Skill[];
+  /** 從其他頁面前往時，一開始要選取的 Preset。 */
+  initial?: number;
+}
+
+export function Presets({ presets, skills, initial, run, busy }: Props) {
+  const [selectedId, setSelectedId] = useState<number | "new" | undefined>(initial);
   const selected = selectedId === "new" ? undefined : (presets.find((preset) => preset.id === selectedId) ?? presets[0]);
   const creating = selectedId === "new" || !selected;
   return (
