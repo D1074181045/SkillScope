@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { type Agent, api, type McpFormat } from "./api";
 import { AgentMark, Icon } from "./icons";
+import { TraySettings } from "./tray";
 import { type Actions, Confirm, Modal } from "./ui";
 import { Webdav } from "./Webdav";
 
@@ -110,6 +111,8 @@ export function Settings({ agents, run, busy, onRestored }: { agents: Agent[]; o
           </label>
         </div>
         <p className="hint">只影響之後加入的 Skill，已加入的維持原樣。Antigravity 讀不到連結，以及共用的 .agents/skills，一律使用複製。</p>
+
+        <TraySettings run={run} busy={busy} />
 
         <h3>本機備份</h3>
         <form

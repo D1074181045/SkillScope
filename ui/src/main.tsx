@@ -14,6 +14,7 @@ import { useSkillChange } from "./skillChange";
 import { Skills } from "./Skills";
 import "./style.css";
 import { applyTheme, ThemeSwitch } from "./theme";
+import { applyTray } from "./tray";
 import type { Actions } from "./ui";
 import { Workspace } from "./Workspace";
 
@@ -184,6 +185,7 @@ function Toast({ text, error, onClose }: { text: string; error: boolean; onClose
 
 // 先套用再顯示畫面，避免開啟時閃過另一種配色。
 applyTheme();
+applyTray();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

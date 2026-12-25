@@ -47,7 +47,7 @@
 - 介面不可出現左右捲動。路徑與名稱常常很長又沒有空格，格線的欄寬單寫 `1fr` 或省略都會被撐開，要寫 `minmax(0, 1fr)`；用短的假資料測不出來。
 - `ui/src/api.ts` 的型別是手抄的。Rust 改了欄位名稱，TypeScript 檢查仍會通過，執行時才變成 `undefined`。
 - 全域掃描在每次切回視窗時都會執行，而且會吞掉錯誤。它必須只讀取、不連網、夠快；壞掉時畫面只是不再提示，不會報錯。
-- 「不再提示」、主題與顯示方式存在 WebView 的 localStorage，不在 `SKILLSCOPE_DATA_DIR`。在 Windows 測試介面時，要另外設 `WEBVIEW2_USER_DATA_FOLDER`，否則會和正式版共用。localStorage 會延遲寫入磁碟，測試時強制結束程式會遺失剛存的值，要正常關閉視窗。
+- 「不再提示」、主題、顯示方式與視窗的系統匣設定存在 WebView 的 localStorage，不在 `SKILLSCOPE_DATA_DIR`。在 Windows 測試介面時，要另外設 `WEBVIEW2_USER_DATA_FOLDER`，否則會和正式版共用。localStorage 會延遲寫入磁碟，測試時強制結束程式會遺失剛存的值，要正常關閉視窗。
 
 ## 編譯與打包
 

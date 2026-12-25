@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod tray;
+
 use std::path::Path;
 
 use skillscope_core::*;
@@ -18,7 +20,7 @@ macro_rules! commands {
             }
         )+
         fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
-            tauri::generate_handler![$($name),+]
+            tauri::generate_handler![tray::set_tray, $($name),+]
         }
     };
 }
@@ -113,8 +115,18 @@ commands! {
 }
 
 fn main() {
-    let result = tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // 視窗可能藏在系統匣，再開一次時要叫出原本的，不要開第二個。
+    // 指定了資料夾代表在測試，不可和正在使用的那個互相影響。
+    if std::env::var_os("SKILLSCOPE_DATA_DIR").is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            tray::show(app)
+        }));
+    }
+    let result = builder
         .plugin(tauri_plugin_dialog::init())
+        .manage(tray::Hide::default())
+        .on_window_event(tray::on_window_event)
         .setup(|tauri| {
             let app = App::default_dir()
                 .and_then(|dir| App::open(&dir, App::default_home().as_deref()))?;
@@ -122,9 +134,18 @@ fn main() {
             Ok(())
         })
         .invoke_handler(handler())
-        .run(tauri::generate_context!());
-    if let Err(error) = result {
-        eprintln!("SkillScope 無法啟動：{error}");
-        std::process::exit(1);
+        .build(tauri::generate_context!());
+    match result {
+        Ok(app) => app.run(|_app, _event| {
+            // 視窗藏起來時，按 Dock 圖示要能叫回來。
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                tray::show(_app);
+            }
+        }),
+        Err(error) => {
+            eprintln!("SkillScope 無法啟動：{error}");
+            std::process::exit(1);
+        }
     }
 }
