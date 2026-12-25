@@ -97,6 +97,15 @@ commands! {
         Ok(())
     };
 
+    check_update() -> Option<Update> = |_app| skillscope_core::check_update();
+    open_release(version: String) -> () = |_app| {
+        // 只開啟自己的發布頁；網址由 core 組成，介面不能指定。
+        release_page(&version).and_then(|url| {
+            open::that_detached(url)
+                .map_err(|_| Error::Invalid("無法開啟瀏覽器，請自行前往 GitHub 的發布頁".into()))
+        })
+    };
+
     list_backups(project_id: i64) -> Vec<BackupInfo> = |app| app.backups(project_id);
     backup_items(project_id: i64, backup: String) -> BackupDetail =
         |app| app.backup_items(project_id, &backup);

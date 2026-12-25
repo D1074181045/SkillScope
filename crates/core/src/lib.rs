@@ -12,6 +12,7 @@ mod package;
 mod preset;
 mod remote;
 mod store;
+mod update;
 mod vault;
 mod webdav;
 
@@ -27,6 +28,7 @@ pub use package::{LibraryPreview, PreviewProject};
 pub use preset::Preset;
 pub use remote::{RepoScan, RepoSkill};
 pub use store::App;
+pub use update::{Update, check_update, release_page};
 pub use webdav::{LibraryBackup, WebdavInfo, WebdavInput};
 
 #[derive(Debug, thiserror::Error)]

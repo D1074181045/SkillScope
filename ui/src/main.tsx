@@ -16,6 +16,7 @@ import "./style.css";
 import { applyTheme, ThemeSwitch } from "./theme";
 import { applyTray } from "./tray";
 import type { Actions } from "./ui";
+import { UpdateDialog, useUpdate } from "./update";
 import { Workspace } from "./Workspace";
 
 type Page = "skills" | "mcps" | "presets" | "settings" | "global" | `agent:${string}` | `project:${number}`;
@@ -63,6 +64,8 @@ function App() {
 
   useEffect(() => void run(async () => {}), [run]);
   useAutoBackup(useCallback((text: string) => setMessage({ text, error: true }), []));
+
+  const update = useUpdate();
 
   // 每次資料更新後重新比對，讓狀態與「待套用」保持正確。
   useEffect(() => {
@@ -146,6 +149,12 @@ function App() {
             <span className="name">加入專案資料夾</span>
           </button>
         </div>
+        {update.available && (
+          <button className="update" title={`有新版本 ${update.available.version}`} onClick={() => update.setOpen(true)}>
+            <Icon name="download" />
+            <span className="name">有新版本 {update.available.version}</span>
+          </button>
+        )}
         {link("settings", <Icon name="sliders" />, "設定")}
         <ThemeSwitch />
       </nav>
@@ -153,7 +162,7 @@ function App() {
         {data && page === "skills" && <Skills {...data} global={global} found={found} change={change} onOpen={openPlace} onOpenPreset={(preset) => go("presets", preset.id)} {...actions} />}
         {data && page === "mcps" && <Mcps {...data} global={global} found={found} onOpen={openPlace} {...actions} />}
         {data && page === "presets" && <Presets {...data} initial={presetId} {...actions} />}
-        {data && page === "settings" && <Settings key={restored} agents={agents} onRestored={() => setRestored((count) => count + 1)} {...actions} />}
+        {data && page === "settings" && <Settings key={restored} agents={agents} update={update} onRestored={() => setRestored((count) => count + 1)} {...actions} />}
         {data && workspace && (
           <Workspace
             key={page}
@@ -170,6 +179,7 @@ function App() {
         )}
       </main>
       {dialog}
+      <UpdateDialog update={update} {...actions} />
       {message && <Toast key={message.text} {...message} onClose={() => setMessage(undefined)} />}
     </>
   );

@@ -213,6 +213,13 @@ export interface Preset {
   skills: number[];
 }
 
+/** 比目前新的版本。 */
+export interface Update {
+  version: string;
+  notes: string;
+  published_at: string | null;
+}
+
 export interface BackupInfo {
   id: string;
   created_at: number;
@@ -336,6 +343,10 @@ export const api = {
     invoke<LibraryPreview | null>("open_library_backup", { local, id, passphrase }),
   restoreLibrary: (id: number) => invoke<void>("restore_library", { id }),
   closeLibraryBackup: () => invoke<void>("close_library_backup"),
+
+  /** 已是最新版本時為 `null`。 */
+  checkUpdate: () => invoke<Update | null>("check_update"),
+  openRelease: (version: string) => invoke<void>("open_release", { version }),
 
   backups: (projectId: number) => invoke<BackupInfo[]>("list_backups", { projectId }),
   backupItems: (projectId: number, backup: string) =>

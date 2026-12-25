@@ -8,6 +8,8 @@ edition.workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# Windows 直接呼叫系統功能開啟網頁，不經過 cmd 或 PowerShell。
+open = { version = "5", features = ["shellexecute-on-windows"] }
 skillscope-core = { path = "../crates/core" }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"

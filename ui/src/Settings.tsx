@@ -3,9 +3,10 @@ import { type Agent, api, type McpFormat } from "./api";
 import { AgentMark, Icon } from "./icons";
 import { TraySettings } from "./tray";
 import { type Actions, Confirm, Modal } from "./ui";
+import { UpdateSettings, type Updater } from "./update";
 import { Webdav } from "./Webdav";
 
-export function Settings({ agents, run, busy, onRestored }: { agents: Agent[]; onRestored: () => void } & Actions) {
+export function Settings({ agents, update, run, busy, onRestored }: { agents: Agent[]; update: Updater; onRestored: () => void } & Actions) {
   const [editing, setEditing] = useState<Agent | "new">();
   const [deleting, setDeleting] = useState<Agent>();
   const [link, setLink] = useState<boolean>();
@@ -137,6 +138,8 @@ export function Settings({ agents, run, busy, onRestored }: { agents: Agent[]; o
         </p>
 
         <Webdav run={run} busy={busy} onRestored={onRestored} />
+
+        <UpdateSettings update={update} run={run} busy={busy} />
       </div>
       {editing && <AgentDialog agent={editing === "new" ? undefined : editing} run={run} busy={busy} onClose={() => setEditing(undefined)} />}
       {deleting && (
