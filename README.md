@@ -1,62 +1,125 @@
+<div align="center">
+
+<img src="ui/src/logo.png" alt="SkillScope 標誌" width="112">
+
 # SkillScope
 
-集中保管 Skill 與 MCP，再決定全域與各專案的哪些 Agent 要使用。可在 Windows 與 macOS 執行。
+集中保管 Skill 與 MCP，再決定全域與各專案的哪些 Agent 要使用。
 
-- Claude Code、Codex、Antigravity、Mistral Vibe、GitHub Copilot CLI、Gemini CLI、OMP，也可新增其他 Agent。
-- Skill 與 MCP 都能依 Agent 分別開關；少數 Agent 會共用設定檔，畫面上以虛線標示。
+適用於 Windows 與 macOS
 
-設計細節見 [docs/SPEC.md](docs/SPEC.md)。
+</div>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/project-dark.png">
+  <img src="docs/images/project-light.png" alt="專案頁：以卡片列出 Skill 與 MCP，每張卡片下方是各個 Agent 的開關">
+</picture>
+
+## 可以做什麼
+
+- **一份內容，多個 Agent 使用**：Skill 與 MCP 只要加入一次，就能分別開給不同的 Agent，不用自己複製檔案或改設定檔。
+- **全域與專案分開設定**：共用的放在全域，其餘只在需要的專案啟用。
+- **不會蓋掉你的內容**：只更動自己寫入的項目。遇到你手動改過、或其他程式放的內容，會先詢問；取代前也會備份，可以還原。
+- **換電腦也能帶走**：整個庫可以加密後備份到 WebDAV，再到另一台電腦還原。
+
+支援 Claude Code、Codex、Antigravity、Mistral Vibe、GitHub Copilot CLI、Gemini CLI 與 OMP，也可以自行新增其他 Agent。
+
+## 安裝
+
+到 [Releases](https://github.com/D1074181045/SkillScope/releases/latest) 下載：
+
+| 平台 | 檔案 |
+|---|---|
+| Windows | `SkillScope_版本_x64-setup.exe`，或免安裝的 `SkillScope-portable-x64.exe` |
+| macOS（Apple 晶片與 Intel） | `SkillScope_版本_universal.dmg` |
+
+執行檔沒有簽章，第一次開啟時：
+
+- **Windows** 可能出現 SmartScreen 警告。
+- **macOS** 會阻擋開啟，需到「系統設定 → 隱私權與安全性」允許。
+
+macOS 版目前只通過自動測試，還沒有在實機上操作過畫面。
 
 ## 使用方式
 
-1. 在「Skill 庫」與「MCP 庫」上傳內容。Skill 也可以貼上 GitHub 網址，再勾選要加入的項目。
-   - 程式會偵測本機已有的全域 Skill 與 MCP 並提示匯入；也可以隨時在全域或專案頁按「匯入現有項目」。
-2. 在側邊欄選擇全域的 Agent，或加入專案資料夾，再按「加入 Skill」。
-3. 點 Skill 卡片上的 Agent 圖示可以隨時開關，會立即寫入；遇到不是 SkillScope 寫入的內容才會詢問。
-4. MCP 會改到 Agent 的設定檔，點選圖示後要按「預覽並套用」才寫入。
+### 1. 把 Skill 加入庫中
 
-要一次處理多個 Skill 時，按「選取」勾選，再用下方的操作列加入、移除或刪除。
+可以上傳資料夾、`.zip` 或單一 `SKILL.md`，也可以貼上 GitHub 網址，再勾選要加入的項目。詳細頁會列出內容、所屬的 Preset，以及有哪些地方正在使用。
 
-全域與專案頁右上角可以切換「卡片」與「詳細列表」。
+![Skill 庫：左側是 Skill 清單，右側顯示內容、所屬的 Preset 與使用位置](docs/images/skills.png)
 
-常用的 Skill 可以在「Preset」組成一組，一次加入或移除。要顯示哪些 Agent、各自的資料夾，以及用複製或連結放入 Skill，都在「設定」調整。
+本機已經有 Skill 或 MCP 時，程式會提示匯入；也可以隨時在全域或專案頁按「匯入現有項目」。
 
-「設定 → 視窗」可以選擇最小化或關閉視窗時縮到系統匣，讓自動備份繼續執行。
+### 2. 加入 MCP
 
-程式每天會檢查一次 GitHub 上有沒有新版本，有的話在側邊欄提示；下載與安裝由你自己進行。儲存庫公開時才查得到新版本。可以在「設定 → 版本更新」關閉或手動檢查。
+填寫表單，或直接貼上現成的 `mcpServers` JSON。金鑰可以標記為「機密」，畫面上會遮住。自己寫的 MCP 程式也能一起上傳保管。
+
+![MCP 庫：設定指令、參數與環境變數，機密值以圓點遮住](docs/images/mcps.png)
+
+### 3. 選擇給哪些 Agent 使用
+
+在側邊欄選擇全域或專案，按「加入 Skill」，再點 Agent 圖示開關。Skill 會**立即寫入**。
+
+| 圖示 | 意思 |
+|---|---|
+| 實心 | 已加入 |
+| 虛線 | 沒有加入，但這個 Agent 會從別的 Agent 的位置讀到 |
+| 空心 | 沒有加入 |
+| … | 列出全部可用的 Agent |
+
+右上角可以切換「卡片」與「詳細列表」：
+
+![全域頁的詳細列表：每一列是一個 Skill 或 MCP，右側是各個 Agent 的開關](docs/images/global-list.png)
+
+### 4. 預覽並套用 MCP
+
+MCP 會改到 Agent 的設定檔，所以點選圖示後，要按「預覽並套用」確認要改哪些檔案，才會寫入。
+
+![預覽變更：列出要新增的 MCP、對應的 Agent 與設定檔](docs/images/plan.png)
+
+### 其他功能
+
+- **Preset**：把常用的 Skill 組成一組，一次加入或移除。
+- **多選**：按「選取」勾選多個 Skill，再一次加入、移除或刪除。
+- **還原**：在全域或專案頁按「還原」，找回被取代或移除的內容。
+- **系統匣**：可以設定最小化或關閉視窗時縮到系統匣，讓自動備份繼續執行。
+- **檢查更新**：每天檢查一次 GitHub 上有沒有新版本，下載與安裝由你自己進行。儲存庫公開時才查得到。
+
+要顯示哪些 Agent、各自的資料夾，以及用複製或連結放入 Skill，都在「設定」調整。
 
 ## 備份到 WebDAV
 
 在「設定 → WebDAV 備份」填入網址、帳號與一組備份密碼，就能把整個庫加密後存到 NAS 或雲端空間，可手動或每天自動備份。換電腦時填入相同的設定，再按「從備份還原」。
 
 - **忘記備份密碼就無法還原**，請另外保存。
-- 還原會整份取代目前的庫，取代前會先留一個還原點；Agent 的檔案要再按「預覽並套用」才會改變。
+- 還原會整份取代目前的庫，取代前會先留一個還原點。Agent 的檔案要再按「預覽並套用」才會改變；用連結放入的 Skill 例外，會立即變成備份中的版本。
 
 ## 請留意
 
-不要同時用其他程式管理相同的 Skill 資料夾，兩邊可能互相覆蓋或移除。
-
-金鑰以明文存在本機的 SQLite，套用時也以明文寫入專案的設定檔，預設會排除在 Git 之外。
-
-## 圖示來源
-
-Agent 的圖示取自 [Lobe Icons](https://github.com/lobehub/lobe-icons) 與 [oh-my-pi](https://github.com/can1357/oh-my-pi)，授權見 [NOTICE.md](ui/src/agents/NOTICE.md)。名稱與標誌屬於各自的擁有者，只用來標示支援的 Agent，SkillScope 與這些公司沒有合作關係。
+- **金鑰以明文儲存**：存在本機的 SQLite，套用時也以明文寫入 Agent 的設定檔。寫入專案的檔案預設會排除在 Git 之外。
+- **不要同時用其他程式管理相同的 Skill 資料夾**，兩邊可能互相覆蓋或移除。
 
 ## 開發
 
-需要 Rust、Node.js 24；Windows 另需 Visual Studio C++ 建置工具，macOS 需要 Xcode Command Line Tools。
+需要 Rust 與 Node.js 24。Windows 另需 Visual Studio C++ 建置工具，macOS 需要 Xcode Command Line Tools。
 
-```
+```sh
 cd ui
 npm install
 npm run tauri -- dev      # 開發模式
 npm run tauri -- build    # 產生執行檔與安裝檔
-cargo test                # 在專案根目錄執行
 ```
 
-測試時要同時設定兩個環境變數，避免動到正式資料：`SKILLSCOPE_DATA_DIR` 是資料庫與檔案的位置，`SKILLSCOPE_HOME_DIR` 是「全域」使用的使用者資料夾。
+在專案根目錄執行 `cargo test` 可以跑測試。
 
-## 發佈
+手動測試程式時，要同時設定兩個環境變數，避免動到正式資料：
+
+- `SKILLSCOPE_DATA_DIR`：資料庫與檔案的位置。
+- `SKILLSCOPE_HOME_DIR`：「全域」使用的使用者資料夾。
+
+行為細節與各 Agent 的寫入位置見 [docs/SPEC.md](docs/SPEC.md)，開發時的注意事項見 [AGENTS.md](AGENTS.md)。
+
+### 發布
 
 1. 更新 `Cargo.toml` 的 `version`。
 2. 推送相同版本的標籤，例如 `v0.1.0`。
@@ -64,4 +127,6 @@ cargo test                # 在專案根目錄執行
 
 也可以在 Actions 頁面手動執行 Release，只取得建置結果。
 
-執行檔沒有簽章：Windows 可能出現 SmartScreen 警告；macOS 首次開啟會被阻擋，需到「系統設定 → 隱私權與安全性」允許。
+## 圖示來源
+
+Agent 的圖示取自 [Lobe Icons](https://github.com/lobehub/lobe-icons) 與 [oh-my-pi](https://github.com/can1357/oh-my-pi)，授權見 [NOTICE.md](ui/src/agents/NOTICE.md)。名稱與標誌屬於各自的擁有者，只用來標示支援的 Agent，SkillScope 與這些公司沒有合作關係。
