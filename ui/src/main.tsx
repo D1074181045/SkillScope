@@ -15,6 +15,7 @@ import { useSkillChange } from "./skillChange";
 import { Skills } from "./Skills";
 import "./style.css";
 import { applyTheme, ThemeSwitch } from "./theme";
+import { TitleBar } from "./titleBar";
 import { applyTray } from "./tray";
 import type { Actions } from "./ui";
 import { UpdateDialog, useUpdate } from "./update";
@@ -129,7 +130,7 @@ function App() {
   return (
     <>
       <nav>
-        <h1>
+        <h1 data-tauri-drag-region="deep">
           <img src={logo} alt="" />
           SkillScope
         </h1>
@@ -206,6 +207,7 @@ function App() {
           />
         )}
       </main>
+      <TitleBar />
       {dialog}
       <UpdateDialog update={update} {...actions} />
       {message && <Toast key={message.text} {...message} onClose={() => setMessage(undefined)} />}

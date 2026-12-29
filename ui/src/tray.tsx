@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
 import type { Actions } from "./ui";
 
-const MAC = navigator.userAgent.includes("Mac");
+export const MAC = navigator.userAgent.includes("Mac");
 const TRAY = MAC ? "選單列" : "系統匣";
 
 type Choice = "minimize" | "close";

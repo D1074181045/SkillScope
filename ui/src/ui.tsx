@@ -1,5 +1,6 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { TitleBar } from "./titleBar";
 
 /** 各頁共用的操作：執行、顯示結果，並在完成後重新載入資料。 */
 export interface Actions {
@@ -33,6 +34,8 @@ export function Modal(props: {
       <h2>{props.title}</h2>
       <div className="modal-body">{props.children}</div>
       <footer>{props.footer}</footer>
+      {/* 開著對話框時，外面的標題列無法操作；少了這個就不能移動或關閉視窗。 */}
+      <TitleBar />
     </dialog>
   );
 }

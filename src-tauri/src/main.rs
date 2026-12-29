@@ -5,7 +5,7 @@ mod tray;
 use std::path::Path;
 
 use skillscope_core::*;
-use tauri::{Manager, State};
+use tauri::{Manager, State, WebviewWindowBuilder};
 
 type Reply<T> = std::result::Result<T, String>;
 
@@ -140,6 +140,12 @@ fn main() {
             let app = App::default_dir()
                 .and_then(|dir| App::open(&dir, App::default_home().as_deref()))?;
             tauri.manage(app);
+            // 標題列由畫面自己畫。macOS 要保留外框，才有系統的紅綠燈按鈕，
+            // 所以不能寫在共用的設定檔，改在這裡建立視窗。
+            let config = &tauri.config().app.windows[0];
+            WebviewWindowBuilder::from_config(tauri.handle(), config)?
+                .decorations(cfg!(target_os = "macos"))
+                .build()?;
             Ok(())
         })
         .invoke_handler(handler())

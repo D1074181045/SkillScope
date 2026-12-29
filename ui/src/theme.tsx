@@ -14,12 +14,12 @@ const KEY = "theme";
 
 const readTheme = (): Theme => THEMES.find(({ id }) => id === localStorage.getItem(KEY))?.id ?? "system";
 
-/** 畫面由 CSS 的 color-scheme 決定；視窗標題列屬於作業系統，要另外通知。 */
+/** 畫面由 CSS 的 color-scheme 決定；視窗外框與 macOS 的視窗按鈕屬於作業系統，要另外通知。 */
 export function applyTheme(theme = readTheme()) {
   document.documentElement.style.colorScheme = theme === "system" ? "" : theme;
   getCurrentWindow()
     .setTheme(theme === "system" ? null : theme)
-    .catch((error) => console.error("無法變更標題列的主題", error));
+    .catch((error) => console.error("無法變更視窗的主題", error));
 }
 
 export function ThemeSwitch() {

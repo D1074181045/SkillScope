@@ -10,7 +10,16 @@
   },
   "app": {
     "windows": [
-      { "title": "SkillScope", "width": 1180, "height": 780, "minWidth": 860, "minHeight": 560 }
+      {
+        "create": false,
+        "title": "SkillScope",
+        "width": 1180,
+        "height": 780,
+        "minWidth": 860,
+        "minHeight": 560,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
+      }
     ],
     "security": {
       "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
