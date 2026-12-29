@@ -7,6 +7,7 @@ import { useAutoBackup } from "./autoBackup";
 import logo from "./logo.png";
 import { AgentMark, Icon, type IconName } from "./icons";
 import { Mcps } from "./Mcps";
+import { NavGroup, type NavItem } from "./navGroup";
 import { pendingCount } from "./Plan";
 import { Presets } from "./Presets";
 import { Settings } from "./Settings";
@@ -113,6 +114,7 @@ function App() {
     const total = typeof plan === "object" ? pendingCount(plan) : 0;
     return total > 0 && <span className="badge" title={`${total} 項變更待套用`}>{total}</span>;
   };
+  const group = { page, onOpen: go, link: (item: NavItem<Page>) => link(item.id, item.icon, item.name, item.count) };
   const library: { id: Page; label: string; icon: IconName; count?: number }[] = [
     { id: "skills", label: "Skill 庫", icon: "layers", count: data?.skills.length },
     { id: "mcps", label: "MCP 庫", icon: "plug", count: data?.mcps.length },
@@ -137,13 +139,39 @@ function App() {
             <>
               <h2>全域</h2>
               {link("global", <Icon name="globe" />, "所有 Agent", pending(global.id) || number(used(global)))}
-              {agents
-                .filter((agent) => agent.visible && (agent.global_dir || agent.global_mcp))
-                .map((agent) => link(`agent:${agent.key}`, <AgentMark id={agent.key} name={agent.name} />, agent.name, number(used(global, agent.key))))}
+              <NavGroup
+                items={agents
+                  .filter((agent) => agent.visible && (agent.global_dir || agent.global_mcp))
+                  .map((agent) => ({
+                    id: `agent:${agent.key}` as const,
+                    icon: <AgentMark id={agent.key} name={agent.name} />,
+                    name: agent.name,
+                    count: number(used(global, agent.key)),
+                  }))}
+                title="全域的所有 Agent"
+                search="搜尋 Agent"
+                {...group}
+              />
             </>
           )}
           <h2>專案</h2>
-          {projects.map((project) => link(`project:${project.id}`, <Icon name="folder" />, project.name, pending(project.id) || number(used(project))))}
+          <NavGroup
+            items={projects.map((project) => {
+              const waiting = pending(project.id);
+              return {
+                id: `project:${project.id}` as const,
+                icon: <Icon name="folder" />,
+                name: project.name,
+                // 專案可能同名，要靠路徑分辨。
+                description: project.path,
+                count: waiting || number(used(project)),
+                pinned: !!waiting,
+              };
+            })}
+            title="所有專案"
+            search="搜尋名稱或路徑"
+            {...group}
+          />
           <button disabled={busy} onClick={() => void add()}>
             <Icon name="plus" />
             <span className="name">加入專案資料夾</span>

@@ -17,6 +17,7 @@ import {
 import { AgentPicker, type AgentState, AgentSwitches } from "./agentSwitches";
 import { Detected, GlobalImport, useUnmanaged } from "./GlobalImport";
 import { AgentMark, Icon, Info, Tile } from "./icons";
+import { PresetBar } from "./presetBar";
 import { ApplyDialog, describe, pendingCount, RemoveDialog } from "./Plan";
 import { Restore } from "./Restore";
 import { Names, type Selection, SelectionBar, useSelection } from "./selection";
@@ -105,24 +106,19 @@ export function Workspace(props: Props) {
       <div className="workspace">
         <Detected project={project} found={found} run={run} busy={busy} />
         {!mcpOnly && presets.length > 0 && (
-          <div className="row" role="group" aria-label="Preset">
-            {presets.map((item) => (
-              <PresetChip
-                key={item.id}
-                preset={item}
-                total={item.skills.length}
-                active={item.skills.filter((id) => active.some((skill) => skill.id === id)).length}
-                busy={busy}
-                onAdd={() => {
-                  const list = skills.filter((skill) => item.skills.includes(skill.id));
-                  if (agent) return void change({ project, skills: list, agents: [agent.key], enabled: true });
-                  setPreset(item);
-                  setDialog("add");
-                }}
-                onRemove={() => setRemoving({ skills: active.filter((skill) => item.skills.includes(skill.id)), agents: shown })}
-              />
-            ))}
-          </div>
+          <PresetBar
+            presets={presets}
+            skills={skills}
+            active={active}
+            busy={busy}
+            onAdd={(item) => {
+              const list = skills.filter((skill) => item.skills.includes(skill.id));
+              if (agent) return void change({ project, skills: list, agents: [agent.key], enabled: true });
+              setPreset(item);
+              setDialog("add");
+            }}
+            onRemove={(item) => setRemoving({ skills: active.filter((skill) => item.skills.includes(skill.id)), agents: shown })}
+          />
         )}
         {!mcpOnly && <div className="row spread">
           <h3>Skill</h3>
@@ -338,25 +334,6 @@ function Heading({ project, agent, count, run, busy, children }: { project: Proj
       </div>
       <div className="row">{children}</div>
     </header>
-  );
-}
-
-function PresetChip(props: { preset: Preset; total: number; active: number; busy: boolean; onAdd: () => void; onRemove: () => void }) {
-  const { preset, total, active } = props;
-  const full = total > 0 && active === total;
-  return (
-    <span className={full ? "chip on" : "chip"}>
-      <button disabled={props.busy || full || total === 0} title={full ? "已全部加入" : `加入「${preset.name}」的 Skill`} onClick={props.onAdd}>
-        <Icon name={full ? "check" : "bookmark"} />
-        <span>{preset.name}</span>
-        <small>{total === 0 ? "空的" : `${active}/${total}`}</small>
-      </button>
-      {active > 0 && (
-        <button aria-label={`移除「${preset.name}」的 Skill`} title="移除這組 Skill" disabled={props.busy} onClick={props.onRemove}>
-          <Icon name="close" />
-        </button>
-      )}
-    </span>
   );
 }
 

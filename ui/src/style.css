@@ -154,6 +154,19 @@ input[type="checkbox"]:disabled { opacity: 0.45; cursor: default; }
 .places button { width: 100%; justify-content: start; gap: 12px; padding: 9px 10px; border-color: transparent; background: none; text-align: left; white-space: normal; }
 .places .label { flex: 1; min-width: 0; display: grid; overflow-wrap: anywhere; }
 .places small { color: var(--muted); }
+.places [aria-current] { background: var(--select); border-color: var(--select-line); }
+.places .count, .places .badge { flex: none; margin-left: auto; align-self: center; }
+.preset-row { display: flex; align-items: center; gap: 12px; padding: 10px; border-bottom: 1px solid var(--line); }
+.places li:last-child > .preset-row { border-bottom: 0; }
+.preset-row > .icon, .preset-row > .row { flex: none; }
+.preset-row button { width: auto; padding: 5px 12px; }
+.preset-row button:not(.quiet) { min-width: 72px; justify-content: center; border-color: var(--control); background: var(--field); }
+.preset-row .label { gap: 4px; }
+.members { display: flex; flex-wrap: wrap; gap: 2px 12px; min-width: 0; }
+.members small { display: inline-flex; align-items: center; gap: 3px; min-width: 0; }
+.members small > span { min-width: 0; }
+.members .on { color: var(--accent-text); font-weight: 600; }
+.members .icon { flex: none; width: 13px; height: 13px; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .row > * { max-width: 100%; }
 .spread { justify-content: space-between; }

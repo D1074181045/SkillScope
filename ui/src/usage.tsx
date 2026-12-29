@@ -1,20 +1,13 @@
 import { type ReactNode, useState } from "react";
-import { createPortal } from "react-dom";
 import type { Preset, Project } from "./api";
 import { Icon, type IconName } from "./icons";
-import { matches, Modal } from "./ui";
+import { type ListItem, ListDialog, PlaceRow } from "./listDialog";
 
 /** 最多直接顯示幾個；名稱比圖示長，太多會擠成好幾行。 */
 const LIMIT = 3;
-/** 超過這個數量才顯示搜尋框。 */
-const SEARCH_OVER = 10;
 
-interface Target {
-  id: number;
+interface Target extends ListItem {
   icon: IconName;
-  name: string;
-  /** 視窗中名稱下方的說明。 */
-  note?: string;
   open: () => void;
 }
 
@@ -22,11 +15,10 @@ interface Target {
 function Links(props: { icon: IconName; label: string; more: string; title: string; search: string; items: Target[] }) {
   const { label, more, items } = props;
   const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
   return (
     <Row icon={props.icon} label={label}>
       {items.slice(0, LIMIT).map((item) => (
-        <button key={item.id} type="button" title={[item.name, item.note].filter(Boolean).join("：")} onClick={item.open}>
+        <button key={item.id} type="button" title={[item.name, item.description].filter(Boolean).join("：")} onClick={item.open}>
           <Icon name={item.icon} />
           <span>{item.name}</span>
         </button>
@@ -36,42 +28,11 @@ function Links(props: { icon: IconName; label: string; more: string; title: stri
           …
         </button>
       )}
-      {/* MCP 的詳細頁是表單；視窗留在裡面時，在搜尋框按 Enter 會變成儲存。 */}
-      {open &&
-        createPortal(
-          <Modal
-            title={props.title}
-            onClose={() => setOpen(false)}
-            footer={
-              <button type="button" className="primary" onClick={() => setOpen(false)}>
-                關閉
-              </button>
-            }
-          >
-            {items.length > SEARCH_OVER && (
-              <div className="with-icon">
-                <Icon name="search" />
-                <input type="search" aria-label={props.search} placeholder={props.search} value={query} onChange={(event) => setQuery(event.target.value)} />
-              </div>
-            )}
-            <ul className="places">
-              {items
-                .filter((item) => matches({ name: item.name, description: item.note }, query))
-                .map((item) => (
-                  <li key={item.id}>
-                    <button type="button" onClick={item.open}>
-                      <Icon name={item.icon} />
-                      <span className="label">
-                        <strong>{item.name}</strong>
-                        {item.note && <small>{item.note}</small>}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-            </ul>
-          </Modal>,
-          document.body,
-        )}
+      {open && (
+        <ListDialog title={props.title} search={props.search} items={items} onClose={() => setOpen(false)}>
+          {(item) => <PlaceRow icon={<Icon name={item.icon} />} name={item.name} note={item.description} onOpen={item.open} />}
+        </ListDialog>
+      )}
     </Row>
   );
 }
@@ -101,7 +62,7 @@ export function Usage(props: { name: string; projects: Project[]; used: (project
         icon: project.global ? "globe" : "folder",
         name: project.name,
         // 專案可能同名，要靠路徑分辨；全域只有一個，不必顯示。
-        note: project.global ? undefined : project.path,
+        description: project.global ? undefined : project.path,
         open: () => props.onOpen(project),
       }))}
     />
