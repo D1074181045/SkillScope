@@ -42,6 +42,9 @@
 - `Tool` 是 MCP 設定檔的格式，內建 Agent 的 key 必須有同名的格式。`supports` 預設支援 SSE，不支援的要自己加進去。
 - 圖示在 `ui/src/agentIcons.ts`，彩色與單色各一份，漏了會改用單色或名稱開頭的字。來源與授權要一併寫進 `ui/src/agents/NOTICE.md`。
 
+**授權**
+- 更新或新增套件後，要在 `ui` 執行 `npm run licenses` 重新產生 `THIRD-PARTY-LICENSES.txt`。它會隨安裝檔發布，過時了編譯與測試都不會提醒。
+
 **介面**
 - 在 `ui` 執行型別檢查要用 `npx tsc --noEmit`，不要在 `npx` 與 `tsc` 之間加參數。`--noEmit` 一旦失效，會在 `src` 產生 `.js`，Vite 會優先讀到這些舊檔，之後改 `.tsx` 都沒有作用。
 - 介面不可出現左右捲動。路徑與名稱常常很長又沒有空格，格線的欄寬單寫 `1fr` 或省略都會被撐開，要寫 `minmax(0, 1fr)`；用短的假資料測不出來。

@@ -94,6 +94,18 @@ MCP 會改到 Agent 的設定檔，所以點選圖示後，要按「預覽並套
 - **忘記備份密碼就無法還原**，請另外保存。
 - 還原會整份取代目前的庫，取代前會先留一個還原點。Agent 的檔案要再按「預覽並套用」才會改變；用連結放入的 Skill 例外，會立即變成備份中的版本。
 
+## 隱私
+
+SkillScope 不收集使用資料，也沒有自己的伺服器。Skill、MCP 與設定都存在你的電腦，只有以下情況會連網：
+
+| 時機 | 連到哪裡 | 傳送的內容 |
+|---|---|---|
+| 檢查更新（每天自動一次，可在「設定」關閉） | GitHub | 只有 SkillScope 的版本號，不含 Skill、MCP 或設定 |
+| 從網址加入 Skill | 你貼上的網站 | 只有下載請求 |
+| WebDAV 備份（要先自己設定） | 你填寫的伺服器 | 帳號密碼，以及加密後的整個庫 |
+
+連線時，對方和一般網站一樣會看到你的 IP 位址。GitHub 如何處理見它的[隱私權聲明](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement)。
+
 ## 請留意
 
 - **金鑰以明文儲存**：存在本機的 SQLite，套用時也以明文寫入 Agent 的設定檔。寫入專案的檔案預設會排除在 Git 之外。
@@ -127,6 +139,10 @@ npm run tauri -- build    # 產生執行檔與安裝檔
 
 也可以在 Actions 頁面手動執行 Release，只取得建置結果。
 
-## 圖示來源
+## 授權
+
+程式碼採 [MIT 授權](LICENSE)。使用的第三方套件與授權全文見 [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt)，更新套件後要在 `ui` 執行 `npm run licenses` 重新產生。
+
+SkillScope 的程式圖示不包含在 MIT 授權內。
 
 Agent 的圖示取自 [Lobe Icons](https://github.com/lobehub/lobe-icons) 與 [oh-my-pi](https://github.com/can1357/oh-my-pi)，授權見 [NOTICE.md](ui/src/agents/NOTICE.md)。名稱與標誌屬於各自的擁有者，只用來標示支援的 Agent，SkillScope 與這些公司沒有合作關係。

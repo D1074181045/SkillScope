@@ -2,10 +2,12 @@
   "name": "skillscope-ui",
   "private": true,
   "version": "0.3.3",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "licenses": "node licenses.mjs",
     "tauri": "cd .. && tauri"
   },
   "dependencies": {

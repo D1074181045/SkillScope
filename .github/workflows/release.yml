@@ -71,6 +71,8 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then
             cp target/release/bundle/nsis/*-setup.exe out/
             cp target/release/skillscope.exe out/SkillScope-portable-x64.exe
+            # 免安裝版只有一個執行檔，授權全文要另外提供。
+            cp THIRD-PARTY-LICENSES.txt out/
           else
             cp target/universal-apple-darwin/release/bundle/dmg/*.dmg out/
           fi
